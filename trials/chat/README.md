@@ -40,6 +40,10 @@ No real iPhone was used.
 - A tap on any button while the list still glides only stops the list.
 - No undo, no drag handles on a selection, no scrolling while a selection is dragged past the edge.
 
+## Patches for GPUI, parked
+
+`patches/` fits GPUI `8033604e`: clone it, `git am` them, and point `Cargo.toml` at the clone. 0001 stops the Copy crash without a clipboard; it compiles. 0002 is the start of web accessibility; it compiles but was never run.
+
 ## On a real iPhone (30 December 2026, home-screen app, WebGPU)
 
 Seen in the owner's screenshot: typing, emoji, dictation, pasted text and typing after a lock all arrived. The message box sits directly above the keyboard. 60 frames/s, longest gap 50 ms in 5 s, start 947 ms. The owner's verdict: typing and scrolling are fine. Phones use GPUI.

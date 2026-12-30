@@ -15,6 +15,9 @@ use gpui::{
 };
 use std::{cell::RefCell, ops::Range, rc::Rc};
 
+/// The height that iOS blurs below the status bar.
+const BLURRED_STRIP: f32 = 30.;
+
 /// A place in the conversation: message index, then byte offset in its text.
 type Place = (usize, usize);
 
@@ -476,7 +479,7 @@ impl Chat {
             )
     }
 
-    fn header(&self, wide: bool, theme: Theme) -> Div {
+    fn header(&self, wide: bool, blurred_top: bool, theme: Theme) -> Div {
         let bar = div().flex().flex_none().items_center().border_b_1().border_color(theme.line);
         if wide {
             bar.gap(px(8.))
@@ -493,6 +496,7 @@ impl Chat {
         } else {
             bar.px(px(6.))
                 .py(px(4.))
+                .when(blurred_top, |d| d.pt(px(4. + BLURRED_STRIP)))
                 .child(icon_button("back", "Back", 44., 22., theme))
                 .child(
                     div()
@@ -806,7 +810,12 @@ impl Render for Chat {
             .h_full()
             .flex()
             .flex_col()
-            .child(self.header(wide, theme))
+            .child(self.header(
+                wide,
+                // Without a status bar (landscape) there is no strip.
+                cx.global::<Env>().blurred_top && area.top() > px(0.),
+                theme,
+            ))
             .child(
                 div()
                     .id("messages")

@@ -2,6 +2,7 @@
 //   node scripts/web.mjs            build, then serve http://127.0.0.1:8790/
 //   node scripts/web.mjs build      build only
 //   node scripts/web.mjs serve      serve dist/ only
+// Set OUT to build or serve another folder than dist/.
 // Needs wasm-bindgen (the version in Cargo.lock) and wasm-opt. Set TOOLS to a folder that has
 // them if they are not on the PATH.
 import { execFileSync } from 'node:child_process';
@@ -11,7 +12,7 @@ import { extname, join, resolve } from 'node:path';
 import { brotliCompressSync, constants, gzipSync } from 'node:zlib';
 
 const root = resolve(import.meta.dirname, '..');
-const dist = join(root, 'dist');
+const dist = resolve(root, process.env.OUT ?? 'dist');
 const command = process.argv[2] ?? 'all';
 const env = { ...process.env, PATH: `${process.env.TOOLS ?? ''}:${process.env.PATH}` };
 const run = (program, ...args) => execFileSync(program, args, { cwd: root, stdio: 'inherit', env });

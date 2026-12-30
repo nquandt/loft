@@ -1,0 +1,67 @@
+From fba3bc82a34549820af396f061cdce29c09bc13f Mon Sep 17 00:00:00 2001
+From: nquandt <57432850+nquandt@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 00:18:30 -0600
+Subject: [PATCH 1/2] gpui_platform_web: Do not crash when copying without a
+ clipboard
+
+`navigator.clipboard` is undefined on plain http pages, so `write_clipboard`
+called a method on `undefined` and stopped the app. Use the check that
+`read_clipboard_async` already has, return quietly and log once.
+---
+ crates/gpui_platform_web/src/platform.rs | 24 +++++++++++++++++-------
+ 1 file changed, 17 insertions(+), 7 deletions(-)
+
+diff --git a/crates/gpui_platform_web/src/platform.rs b/crates/gpui_platform_web/src/platform.rs
+index 2d88c88d..bcbe254e 100644
+--- a/crates/gpui_platform_web/src/platform.rs
++++ b/crates/gpui_platform_web/src/platform.rs
+@@ -595,12 +595,7 @@ impl Platform for WebPlatform {
+     ) -> Task<Result<Option<ClipboardItem>, ClipboardReadError>> {
+         let ClipboardKind::Standard = kind;
+         let navigator = self.browser_window.navigator();
+-        // `navigator.clipboard` is undefined outside secure contexts; probing
+-        // first avoids a wasm-bindgen abort from invoking a method on
+-        // `undefined`.
+-        let clipboard_available = js_sys::Reflect::get(navigator.as_ref(), &"clipboard".into())
+-            .is_ok_and(|clipboard| !clipboard.is_undefined() && !clipboard.is_null());
+-        if !clipboard_available {
++        if !clipboard_available(&navigator) {
+             return Task::ready(Err(ClipboardReadError::Unavailable));
+         }
+         // `read()` must be called synchronously so it is still covered by the
+@@ -672,9 +667,17 @@ impl Platform for WebPlatform {
+         if let Some(text) = item.text()
+             && let Some(window) = web_sys::window()
+         {
++            let navigator = window.navigator();
++            if !clipboard_available(&navigator) {
++                static WARNING: std::sync::Once = std::sync::Once::new();
++                WARNING.call_once(|| {
++                    log::warn!("cannot copy: the browser offers a clipboard only on secure pages")
++                });
++                return;
++            }
+             // Fire-and-forget; called synchronously inside the user's input
+             // event, which satisfies the browser's user-activation requirement.
+-            drop(window.navigator().clipboard().write_text(&text));
++            drop(navigator.clipboard().write_text(&text));
+         }
+     }
+ 
+@@ -703,6 +706,13 @@ impl Platform for WebPlatform {
+     }
+ }
+ 
++/// `navigator.clipboard` is undefined outside secure contexts; probing first
++/// avoids a wasm-bindgen abort from invoking a method on `undefined`.
++fn clipboard_available(navigator: &web_sys::Navigator) -> bool {
++    js_sys::Reflect::get(navigator.as_ref(), &"clipboard".into())
++        .is_ok_and(|clipboard| !clipboard.is_undefined() && !clipboard.is_null())
++}
++
+ /// Maps a `navigator.clipboard.read()` rejection to a [`ClipboardReadError`].
+ ///
+ /// Only `NotAllowedError` and `SecurityError` mean the user or browser
+-- 
+2.54.0 (Apple Git-157)
+

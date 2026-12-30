@@ -34,9 +34,15 @@ mod web {
 
     pub fn start() {
         init_logging();
-        let touch = web_sys::window()
-            .and_then(|w| w.match_media("(pointer: coarse)").ok().flatten())
-            .is_some_and(|m| m.matches());
+        let matches = |rule| {
+            web_sys::window()
+                .and_then(|w| w.match_media(rule).ok().flatten())
+                .is_some_and(|m| m.matches())
+        };
+        let touch = matches("(pointer: coarse)");
+        // Only Safari knows -webkit-touch-callout.
+        let blurred_top = matches("(display-mode: standalone)")
+            && web_sys::css::supports_with_value("-webkit-touch-callout", "none").unwrap_or(false);
         let backend = match query("gpu").as_deref() {
             Some("webgl") => WebBackendPreference::WebGl,
             Some("webgpu") => WebBackendPreference::WebGpu,
@@ -50,7 +56,7 @@ mod web {
         );
         let app = Application::with_platform(Rc::new(platform)).with_assets(Assets).run_embedded(
             move |cx| {
-                let env = Env { touch, browser_paste: true };
+                let env = Env { touch, browser_paste: true, blurred_top };
                 chat_ui::open(env, WindowOptions::default(), cx, |chat, window, _| {
                     CHAT.set(Some(chat.clone()));
                     window.on_next_frame(|window, _| window.on_next_frame(|_, _| ready()));

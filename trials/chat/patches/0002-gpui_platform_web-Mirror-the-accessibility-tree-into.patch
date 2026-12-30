@@ -1,0 +1,658 @@
+From 2e217d102072a0fa82c146d0c27259488c809839 Mon Sep 17 00:00:00 2001
+From: nquandt <57432850+nquandt@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 00:20:55 -0600
+Subject: [PATCH 2/2] gpui_platform_web: Mirror the accessibility tree into the
+ DOM (unfinished)
+
+Port of a11y.rs from the gpui-ce fork, commit 436852fd by nquandt
+(Apache-2.0), to accesskit 0.25. It compiles but has not been run.
+
+Changes: touches always reach the canvas, unchanged nodes are skipped, and
+GPUI focus and DOM focus are not kept in step.
+---
+ crates/gpui/src/window.rs                     |  12 +-
+ crates/gpui_platform_web/Cargo.toml           |   1 +
+ crates/gpui_platform_web/src/a11y.rs          | 476 ++++++++++++++++++
+ .../src/gpui_platform_web.rs                  |   2 +
+ crates/gpui_platform_web/src/ime_mirror.rs    |   4 +
+ crates/gpui_platform_web/src/window.rs        |  18 +-
+ 6 files changed, 506 insertions(+), 7 deletions(-)
+ create mode 100644 crates/gpui_platform_web/src/a11y.rs
+
+diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
+index f31d7ef9..9d648e28 100644
+--- a/crates/gpui/src/window.rs
++++ b/crates/gpui/src/window.rs
+@@ -108,7 +108,6 @@ use pointer::Pointer;
+ use tab_stop::TabStopMap;
+ 
+ use self::a11y::A11y;
+-#[cfg(not(target_family = "wasm"))]
+ use self::a11y::ROOT_NODE_ID;
+ use crate::util::{
+     ceil_to_device_pixel, floor_to_device_pixel, round_half_toward_zero,
+@@ -1756,7 +1755,6 @@ impl Window {
+         let can_use_subpixel_rendering = can_use_subpixel_rendering(platform_window.as_ref());
+         let a11y_active_flag = Arc::new(AtomicBool::new(false));
+ 
+-        #[cfg(not(target_family = "wasm"))]
+         if !accessibility_force_disabled {
+             use std::sync::atomic::Ordering::SeqCst;
+ 
+@@ -1782,7 +1780,8 @@ impl Window {
+                         log::info!("Accessibility activated");
+                         active_flag.store(true, SeqCst);
+                         activation_sender
+-                            .send_blocking(())
++                            .try_send(())
++                            .map_err(|error| anyhow::anyhow!("{error}"))
+                             .with_context(|| {
+                                 format!(
+                                     "queuing accessibility activation for window {:?}",
+@@ -1795,7 +1794,8 @@ impl Window {
+                 },
+                 action: Box::new(move |request| {
+                     action_sender
+-                        .send_blocking(request)
++                        .try_send(request)
++                        .map_err(|error| anyhow::anyhow!("{error}"))
+                         .with_context(|| {
+                             format!(
+                                 "queuing accessibility action for window {:?}",
+@@ -1810,7 +1810,8 @@ impl Window {
+                         log::info!("Accessibility deactivated");
+                         active_flag.store(false, SeqCst);
+                         deactivation_sender
+-                            .send_blocking(())
++                            .try_send(())
++                            .map_err(|error| anyhow::anyhow!("{error}"))
+                             .with_context(|| {
+                                 format!(
+                                     "queuing accessibility deactivation for window {:?}",
+@@ -7867,7 +7868,6 @@ impl Window {
+             .add_action_listener(node_id, action, Box::new(listener));
+     }
+ 
+-    #[cfg(not(target_family = "wasm"))]
+     pub(crate) fn handle_a11y_action(&mut self, request: accesskit::ActionRequest, cx: &mut App) {
+         // Take listeners out temporarily so the closures can borrow Window
+         // mutably, then restore them afterward.
+diff --git a/crates/gpui_platform_web/Cargo.toml b/crates/gpui_platform_web/Cargo.toml
+index df05919f..b4c48b2b 100644
+--- a/crates/gpui_platform_web/Cargo.toml
++++ b/crates/gpui_platform_web/Cargo.toml
+@@ -29,6 +29,7 @@ unicode-script.workspace = true
+ unicode-segmentation.workspace = true
+ 
+ [target.'cfg(target_family = "wasm")'.dependencies]
++accesskit.workspace = true
+ gpui.workspace = true
+ gpui_util.workspace = true
+ parking_lot = { workspace = true, features = ["nightly"] }
+diff --git a/crates/gpui_platform_web/src/a11y.rs b/crates/gpui_platform_web/src/a11y.rs
+new file mode 100644
+index 00000000..198edc67
+--- /dev/null
++++ b/crates/gpui_platform_web/src/a11y.rs
+@@ -0,0 +1,476 @@
++//! Accessibility bridge for the browser.
++//!
++//! GPUI draws into a canvas, which is invisible to screen readers. This
++//! module mirrors the AccessKit tree that GPUI builds every frame into a
++//! hidden DOM subtree: one absolutely positioned element per node, carrying
++//! an ARIA role, a name, a description, state attributes and the node's
++//! bounds in CSS pixels. Assistive technology reads that subtree the same
++//! way it reads any web page.
++//!
++//! A click or `Enter`/`Space` on the element of an interactive node is sent
++//! to GPUI as an AccessKit `ActionRequest`, which GPUI dispatches to the
++//! element's `on_a11y_action` listeners or turns into a click at the node's
++//! centre.
++//!
++//! The mirror has `pointer-events: none`, so mouse and touch input still
++//! reach the canvas.
++//!
++//! Not covered: GPUI focus and DOM focus are not kept in step, because the
++//! hidden textarea of [`crate::ime_mirror`] must keep DOM focus for the
++//! keyboard. That textarea is the one text field that assistive technology
++//! sees, so a text input node only gives it a name.
++
++use accesskit::{Action, ActionRequest, Live, Node, NodeId, Role, TreeId, TreeUpdate};
++use gpui::A11yCallbacks;
++use std::cell::RefCell;
++use std::collections::{HashMap, HashSet};
++use std::rc::Rc;
++use wasm_bindgen::prelude::*;
++
++use crate::events::EventListenerHandle;
++
++const ROOT: NodeId = NodeId(0);
++
++type Callbacks = Rc<RefCell<Option<A11yCallbacks>>>;
++
++struct MirrorNode {
++    element: web_sys::HtmlElement,
++    /// What the element shows: the node, its parent's origin and the scale.
++    shown: Option<(Node, (f64, f64), f64)>,
++    _listeners: Vec<EventListenerHandle>,
++}
++
++/// Mirrors the GPUI accessibility tree into hidden DOM nodes.
++pub(crate) struct A11yMirror {
++    document: web_sys::Document,
++    container: web_sys::HtmlElement,
++    nodes: RefCell<HashMap<NodeId, MirrorNode>>,
++    text_field_name: RefCell<Option<String>>,
++    /// Elements for keyboard focus would take it from the software keyboard.
++    touch_input: bool,
++    callbacks: Callbacks,
++}
++
++impl A11yMirror {
++    /// Create the hidden container after `canvas` in the document.
++    pub(crate) fn new(
++        document: &web_sys::Document,
++        canvas: &web_sys::HtmlCanvasElement,
++        touch_input: bool,
++    ) -> Option<Self> {
++        let container: web_sys::HtmlElement =
++            document.create_element("div").ok()?.dyn_into().ok()?;
++        container.set_id("gpui-a11y");
++        let style = container.style();
++        for (name, value) in [
++            ("position", "fixed"),
++            ("inset", "0"),
++            ("overflow", "hidden"),
++            ("pointer-events", "none"),
++            ("user-select", "none"),
++            ("-webkit-user-select", "none"),
++            ("z-index", "1"),
++            ("color", "transparent"),
++        ] {
++            style.set_property(name, value).ok();
++        }
++        canvas
++            .parent_node()?
++            .insert_before(&container, canvas.next_sibling().as_ref())
++            .ok()?;
++        Some(Self {
++            document: document.clone(),
++            container,
++            nodes: RefCell::default(),
++            text_field_name: RefCell::default(),
++            touch_input,
++            callbacks: Callbacks::default(),
++        })
++    }
++
++    /// Store the callbacks and activate accessibility right away: browsers
++    /// give no signal for "a screen reader is connected".
++    pub(crate) fn init(&self, callbacks: A11yCallbacks) {
++        // GPUI answers with a placeholder tree and then draws a frame, which
++        // sends the real one.
++        (callbacks.activation)();
++        *self.callbacks.borrow_mut() = Some(callbacks);
++    }
++
++    /// Apply one frame's tree. GPUI sends the whole tree each frame, so any
++    /// node missing from `update` is removed. `scale` converts the physical
++    /// pixel bounds in the tree to CSS pixels.
++    pub(crate) fn apply(
++        &self,
++        update: TreeUpdate,
++        scale: f64,
++        text_field: &web_sys::HtmlTextAreaElement,
++    ) {
++        let scale = if scale > 0.0 { scale } else { 1.0 };
++        let mut nodes = self.nodes.borrow_mut();
++
++        let present: HashSet<NodeId> = update.nodes.iter().map(|(id, _)| *id).collect();
++        nodes.retain(|id, mirror| {
++            let keep = present.contains(id);
++            if !keep {
++                mirror.element.remove();
++            }
++            keep
++        });
++
++        // CSS positions a child relative to its absolutely positioned parent.
++        let mut parent_origin: HashMap<NodeId, (f64, f64)> = HashMap::new();
++        for (_, node) in &update.nodes {
++            let origin = node.bounds().map_or((0.0, 0.0), |b| (b.x0, b.y0));
++            parent_origin.extend(node.children().iter().map(|child| (*child, origin)));
++        }
++
++        // Write only changes: at each frame most nodes are the same, and a
++        // live region that gets the same text again may be read out again.
++        for (id, node) in &update.nodes {
++            let origin = parent_origin.get(id).copied().unwrap_or_default();
++            if !nodes.contains_key(id) {
++                let Some(mirror) = self.create(*id, node.role()) else {
++                    continue;
++                };
++                nodes.insert(*id, mirror);
++            }
++            let Some(mirror) = nodes.get_mut(id) else {
++                continue;
++            };
++            if let Some((shown, at, by)) = &mirror.shown
++                && (shown, *at, *by) == (node, origin, scale)
++            {
++                continue;
++            }
++            sync_attributes(&mirror.element, node, scale, origin);
++            mirror.shown = Some((node.clone(), origin, scale));
++        }
++
++        // Put the elements in tree order, moving only those out of place.
++        if let Some(root) = nodes.get(&ROOT)
++            && root.element.parent_node().is_none()
++        {
++            self.container.append_child(&root.element).ok();
++        }
++        for (id, node) in &update.nodes {
++            let Some(parent) = nodes.get(id) else {
++                continue;
++            };
++            let mut place = parent.element.first_element_child();
++            for child in node.children().iter().filter_map(|id| nodes.get(id)) {
++                let element: &web_sys::Element = &child.element;
++                if place.as_ref() == Some(element) {
++                    place = element.next_element_sibling();
++                } else {
++                    parent
++                        .element
++                        .insert_before(element, place.as_ref().map(|e| e.as_ref()))
++                        .ok();
++                }
++            }
++        }
++
++        // Name the text field after the focused text input, or else the first.
++        let inputs = || update.nodes.iter().filter(|(_, n)| is_text_input(n.role()));
++        let input = inputs().find(|(id, _)| *id == update.focus).or_else(|| inputs().next());
++        let name = input.and_then(|(_, node)| node.label()).map(String::from);
++        if *self.text_field_name.borrow() != name {
++            set_or_remove(text_field, "aria-label", name.as_deref());
++            *self.text_field_name.borrow_mut() = name;
++        }
++    }
++
++    fn create(&self, id: NodeId, role: Role) -> Option<MirrorNode> {
++        let tag = if is_text(role) { "span" } else { "div" };
++        let element: web_sys::HtmlElement =
++            self.document.create_element(tag).ok()?.dyn_into().ok()?;
++        let style = element.style();
++        for (name, value) in [
++            ("position", "absolute"),
++            ("outline", "none"),
++            ("overflow", "hidden"),
++            ("white-space", "nowrap"),
++        ] {
++            style.set_property(name, value).ok();
++        }
++        let mut listeners = Vec::new();
++        if is_interactive(role) {
++            if !self.touch_input {
++                element.set_tab_index(0);
++            }
++            let callbacks = self.callbacks.clone();
++            listeners.push(EventListenerHandle::add(&element, "click", move |_| {
++                click(&callbacks, id);
++            }));
++            let callbacks = self.callbacks.clone();
++            listeners.push(EventListenerHandle::add(&element, "keydown", move |event| {
++                let event: web_sys::KeyboardEvent = event.unchecked_into();
++                if matches!(event.key().as_str(), "Enter" | " ") {
++                    event.prevent_default();
++                    click(&callbacks, id);
++                }
++            }));
++        }
++        Some(MirrorNode {
++            element,
++            shown: None,
++            _listeners: listeners,
++        })
++    }
++}
++
++impl Drop for A11yMirror {
++    fn drop(&mut self) {
++        self.container.remove();
++    }
++}
++
++fn click(callbacks: &Callbacks, target_node: NodeId) {
++    if let Some(callbacks) = callbacks.borrow().as_ref() {
++        (callbacks.action)(ActionRequest {
++            action: Action::Click,
++            target_tree: TreeId::ROOT,
++            target_node,
++            data: None,
++        });
++    }
++}
++
++/// Write role, name, state and bounds onto the mirror element.
++fn sync_attributes(
++    element: &web_sys::HtmlElement,
++    node: &accesskit::Node,
++    scale: f64,
++    parent_origin: (f64, f64),
++) {
++    let role = node.role();
++    match aria_role(role) {
++        Some(aria) => {
++            let _ = element.set_attribute("role", aria);
++        }
++        None => {
++            let _ = element.remove_attribute("role");
++        }
++    }
++
++    // Text nodes and announcements need content, as names are not read there.
++    let text = is_text(role) || (node.live().is_some() && node.children().is_empty());
++    if text {
++        element.set_text_content(node.label().or(node.value()));
++    }
++    let name = node.label().filter(|_| !text && !is_text_input(role));
++    set_or_remove(element, "aria-label", name);
++    set_or_remove(element, "aria-description", node.description());
++    set_or_remove(
++        element,
++        "aria-live",
++        node.live().map(|live| match live {
++            Live::Off => "off",
++            Live::Polite => "polite",
++            Live::Assertive => "assertive",
++        }),
++    );
++
++    let checked_like = matches!(
++        role,
++        Role::CheckBox
++            | Role::RadioButton
++            | Role::Switch
++            | Role::MenuItemCheckBox
++            | Role::MenuItemRadio
++    );
++    let toggled = node.toggled().map(|state| match state {
++        accesskit::Toggled::True => "true",
++        accesskit::Toggled::False => "false",
++        accesskit::Toggled::Mixed => "mixed",
++    });
++    if checked_like {
++        set_or_remove(element, "aria-checked", toggled);
++        let _ = element.remove_attribute("aria-pressed");
++    } else {
++        set_or_remove(element, "aria-pressed", toggled);
++        let _ = element.remove_attribute("aria-checked");
++    }
++    set_bool(element, "aria-selected", node.is_selected());
++    set_bool(element, "aria-expanded", node.is_expanded());
++    set_flag(element, "aria-disabled", node.is_disabled());
++    set_flag(element, "aria-hidden", node.is_hidden());
++    set_flag(element, "aria-readonly", node.is_read_only());
++    set_or_remove(
++        element,
++        "aria-valuenow",
++        node.numeric_value()
++            .map(|value| value.to_string())
++            .as_deref(),
++    );
++    set_or_remove(
++        element,
++        "aria-valuemin",
++        node.min_numeric_value()
++            .map(|value| value.to_string())
++            .as_deref(),
++    );
++    set_or_remove(
++        element,
++        "aria-valuemax",
++        node.max_numeric_value()
++            .map(|value| value.to_string())
++            .as_deref(),
++    );
++    set_or_remove(
++        element,
++        "aria-level",
++        node.level().map(|v| v.to_string()).as_deref(),
++    );
++    set_or_remove(
++        element,
++        "aria-posinset",
++        node.position_in_set().map(|v| (v + 1).to_string()).as_deref(),
++    );
++    set_or_remove(
++        element,
++        "aria-setsize",
++        node.size_of_set().map(|v| v.to_string()).as_deref(),
++    );
++
++    let style = element.style();
++    if let Some(bounds) = node.bounds() {
++        let left = (bounds.x0 - parent_origin.0) / scale;
++        let top = (bounds.y0 - parent_origin.1) / scale;
++        let _ = style.set_property("left", &format!("{left}px"));
++        let _ = style.set_property("top", &format!("{top}px"));
++        let _ = style.set_property("width", &format!("{}px", (bounds.x1 - bounds.x0) / scale));
++        let _ = style.set_property("height", &format!("{}px", (bounds.y1 - bounds.y0) / scale));
++    } else if role == Role::Window {
++        let _ = style.set_property("left", "0");
++        let _ = style.set_property("top", "0");
++        let _ = style.set_property("width", "100%");
++        let _ = style.set_property("height", "100%");
++    }
++}
++
++fn set_or_remove(element: &web_sys::Element, name: &str, value: Option<&str>) {
++    match value {
++        Some(value) if !value.is_empty() => {
++            let _ = element.set_attribute(name, value);
++        }
++        _ => {
++            let _ = element.remove_attribute(name);
++        }
++    }
++}
++
++fn set_bool(element: &web_sys::HtmlElement, name: &str, value: Option<bool>) {
++    set_or_remove(
++        element,
++        name,
++        value.map(|v| if v { "true" } else { "false" }),
++    );
++}
++
++fn set_flag(element: &web_sys::HtmlElement, name: &str, on: bool) {
++    set_or_remove(element, name, on.then_some("true"));
++}
++
++fn is_text(role: Role) -> bool {
++    matches!(role, Role::Label | Role::TextRun | Role::Paragraph)
++}
++
++fn is_text_input(role: Role) -> bool {
++    matches!(
++        role,
++        Role::TextInput | Role::MultilineTextInput | Role::SearchInput
++    )
++}
++
++fn is_interactive(role: Role) -> bool {
++    matches!(
++        role,
++        Role::Button
++            | Role::DefaultButton
++            | Role::CheckBox
++            | Role::RadioButton
++            | Role::Switch
++            | Role::Link
++            | Role::Tab
++            | Role::MenuItem
++            | Role::MenuItemCheckBox
++            | Role::MenuItemRadio
++            | Role::ListBoxOption
++            | Role::TreeItem
++            | Role::ComboBox
++            | Role::Slider
++            | Role::SpinButton
++            | Role::DisclosureTriangle
++    )
++}
++
++/// Map an AccessKit role to an ARIA role. `None` means plain text or a
++/// generic element with no role attribute.
++fn aria_role(role: Role) -> Option<&'static str> {
++    Some(match role {
++        Role::Window => "document",
++        Role::Label | Role::TextRun | Role::Paragraph | Role::GenericContainer => return None,
++        // The hidden textarea stands for the text input.
++        Role::TextInput | Role::MultilineTextInput | Role::SearchInput => return None,
++        Role::Button | Role::DefaultButton => "button",
++        Role::CheckBox => "checkbox",
++        Role::RadioButton => "radio",
++        Role::RadioGroup => "radiogroup",
++        Role::Switch => "switch",
++        Role::Link => "link",
++        Role::Image => "img",
++        Role::ComboBox => "combobox",
++        Role::ListBox => "listbox",
++        Role::ListBoxOption => "option",
++        Role::List => "list",
++        Role::ListItem => "listitem",
++        Role::Menu => "menu",
++        Role::MenuBar => "menubar",
++        Role::MenuItem => "menuitem",
++        Role::MenuItemCheckBox => "menuitemcheckbox",
++        Role::MenuItemRadio => "menuitemradio",
++        Role::Tab => "tab",
++        Role::TabList => "tablist",
++        Role::TabPanel => "tabpanel",
++        Role::Tree => "tree",
++        Role::TreeItem => "treeitem",
++        Role::Grid => "grid",
++        Role::Table => "table",
++        Role::Row => "row",
++        Role::Cell => "cell",
++        Role::ColumnHeader => "columnheader",
++        Role::RowHeader => "rowheader",
++        Role::Heading => "heading",
++        Role::Slider => "slider",
++        Role::SpinButton => "spinbutton",
++        Role::ProgressIndicator => "progressbar",
++        Role::ScrollBar => "scrollbar",
++        Role::Dialog => "dialog",
++        Role::AlertDialog => "alertdialog",
++        Role::Alert => "alert",
++        Role::Status => "status",
++        Role::Toolbar => "toolbar",
++        Role::Tooltip => "tooltip",
++        Role::Navigation => "navigation",
++        Role::Main => "main",
++        Role::Banner => "banner",
++        Role::ContentInfo => "contentinfo",
++        Role::Article => "article",
++        Role::Region => "region",
++        Role::Group => "group",
++        Role::Log => "log",
++        Role::Timer => "timer",
++        Role::Marquee => "marquee",
++        Role::Meter => "meter",
++        Role::Term => "term",
++        Role::Definition => "definition",
++        Role::Figure => "figure",
++        Role::Math => "math",
++        Role::Note => "note",
++        Role::Form => "form",
++        Role::Application => "application",
++        _ => "group",
++    })
++}
+diff --git a/crates/gpui_platform_web/src/gpui_platform_web.rs b/crates/gpui_platform_web/src/gpui_platform_web.rs
+index 9577a4a4..69517f0f 100644
+--- a/crates/gpui_platform_web/src/gpui_platform_web.rs
++++ b/crates/gpui_platform_web/src/gpui_platform_web.rs
+@@ -7,6 +7,8 @@ pub mod canvas_fallback;
+ 
+ pub use canvas_fallback::CanvasFontFallback;
+ 
++#[cfg(target_family = "wasm")]
++mod a11y;
+ #[cfg(target_family = "wasm")]
+ mod canvas_text;
+ #[cfg(any(target_family = "wasm", test))]
+diff --git a/crates/gpui_platform_web/src/ime_mirror.rs b/crates/gpui_platform_web/src/ime_mirror.rs
+index 5cb08b5a..ab913b25 100644
+--- a/crates/gpui_platform_web/src/ime_mirror.rs
++++ b/crates/gpui_platform_web/src/ime_mirror.rs
+@@ -182,6 +182,10 @@ impl ImeMirror {
+         self.element.as_ref()
+     }
+ 
++    pub(crate) fn element(&self) -> &web_sys::HtmlTextAreaElement {
++        &self.element
++    }
++
+     pub(crate) fn focus(&self) {
+         Self::focus_element(&self.element);
+     }
+diff --git a/crates/gpui_platform_web/src/window.rs b/crates/gpui_platform_web/src/window.rs
+index 4635c43c..9f922825 100644
+--- a/crates/gpui_platform_web/src/window.rs
++++ b/crates/gpui_platform_web/src/window.rs
+@@ -1,3 +1,4 @@
++use crate::a11y::A11yMirror;
+ use crate::display::WebDisplay;
+ use crate::event_translation::TouchIds;
+ use crate::events::{ClickState, EventListenerHandle, WebEventListeners, is_mac_platform};
+@@ -7,7 +8,7 @@ use crate::viewport::WebViewport;
+ use std::{cell::Cell, cell::RefCell, rc::Rc};
+ 
+ use gpui::{
+-    AnyWindowHandle, Bounds, Capslock, Decorations, DevicePixels, DispatchEventResult,
++    A11yCallbacks, AnyWindowHandle, Bounds, Capslock, Decorations, DevicePixels, DispatchEventResult,
+     FrameRequestSource, GpuSpecs, Modifiers, MouseButton, Pixels, PlatformAtlas, PlatformDisplay,
+     PlatformInput, PlatformInputHandler, PlatformWindow, Point, PromptButton, PromptLevel,
+     RequestFrameOptions, ResizeEdge, Scene, Size, TextInputConfiguration, TextInputStateChange,
+@@ -52,6 +53,7 @@ pub(crate) struct WebWindowInner {
+     pub(crate) browser_window: web_sys::Window,
+     pub(crate) canvas: web_sys::HtmlCanvasElement,
+     pub(crate) ime_mirror: ImeMirror,
++    pub(crate) a11y: Option<A11yMirror>,
+     pub(crate) viewport: RefCell<WebViewport>,
+     pub(crate) has_device_pixel_support: bool,
+     pub(crate) is_mac: bool,
+@@ -203,6 +205,7 @@ impl WebWindow {
+ 
+         let inner = Rc::new(WebWindowInner {
+             browser_window,
++            a11y: A11yMirror::new(&document, &canvas, touch_input),
+             canvas,
+             ime_mirror,
+             viewport: RefCell::new(viewport),
+@@ -781,6 +784,19 @@ impl PlatformWindow for WebWindow {
+         self.inner.state.borrow_mut().input_handler.take()
+     }
+ 
++    fn a11y_init(&self, callbacks: A11yCallbacks) {
++        if let Some(mirror) = &self.inner.a11y {
++            mirror.init(callbacks);
++        }
++    }
++
++    fn a11y_tree_update(&self, tree_update: accesskit::TreeUpdate) {
++        if let Some(mirror) = &self.inner.a11y {
++            let scale = self.inner.state.borrow().scale_factor as f64;
++            mirror.apply(tree_update, scale, self.inner.ime_mirror.element());
++        }
++    }
++
+     fn set_text_input_configuration(&mut self, configuration: TextInputConfiguration) {
+         self.inner.ime_mirror.apply_configuration(&configuration);
+     }
+-- 
+2.54.0 (Apple Git-157)
+

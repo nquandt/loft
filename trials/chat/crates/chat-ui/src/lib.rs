@@ -22,6 +22,8 @@ pub struct Env {
     pub touch: bool,
     /// Keyboard paste arrives as an input event (web), so do not bind a key to it.
     pub browser_paste: bool,
+    /// An iPhone home-screen app: iOS blurs a strip below its status bar.
+    pub blurred_top: bool,
 }
 
 impl Global for Env {}

@@ -9,4 +9,4 @@ chat-ui = { path = "../chat-ui" }
 gpui.workspace = true
 gpui_platform_web.workspace = true
 wasm-bindgen = "0.2"
-web-sys = { version = "0.3", features = ["Document", "Element", "Event", "Location", "MediaQueryList", "Window"] }
+web-sys = { version = "0.3", features = ["css", "Document", "Element", "Event", "Location", "MediaQueryList", "Window"] }
