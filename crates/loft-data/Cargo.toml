@@ -6,3 +6,9 @@ publish.workspace = true
 
 [lints]
 workspace = true
+
+[dependencies]
+blake3.workspace = true
+ed25519-dalek.workspace = true
+postcard.workspace = true
+serde.workspace = true

@@ -10,7 +10,7 @@ use serde_json::Value;
 /// layer or an earlier one, and features never depend on each other.
 const LAYERS: &[(&str, &[&str])] = &[
     ("base", &["loft-data", "loft-rules"]),
-    ("adapter", &[]),
+    ("adapter", &["loft-log"]),
     ("testkit", &[]),
     (FEATURE, &[]),
     ("client", &["loft-client"]),
@@ -25,7 +25,7 @@ const TESTKIT: &str = "testkit";
 const TOOLS: &[&str] = &["xtask"];
 
 /// Crates that must compile for the browser.
-const WASM: &[&str] = &["loft-client", "loft-data", "loft-rules"];
+const WASM: &[&str] = &["loft-client", "loft-data", "loft-log", "loft-rules"];
 
 struct Edge {
     from: String,

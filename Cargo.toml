@@ -10,8 +10,13 @@ edition = "2024"
 publish = false
 
 [workspace.dependencies]
+blake3 = "1"
+ed25519-dalek = { version = "2", features = ["zeroize"] }
+postcard = { version = "1", default-features = false, features = ["alloc"] }
+serde = { version = "1", features = ["derive"] }
 loft-client = { path = "crates/loft-client" }
 loft-data = { path = "crates/loft-data" }
+loft-log = { path = "crates/loft-log" }
 serde_json = "1"
 tokio = { version = "1", default-features = false, features = ["sync"] }
 
