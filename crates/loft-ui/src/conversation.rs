@@ -65,6 +65,10 @@ pub enum Event {
     Back,
     /// Shows a photo on the whole screen.
     View(MessageId, Arc<File>),
+    /// Searches in it. Not `typing`: shows its pinned messages.
+    Find {
+        typing: bool,
+    },
 }
 
 pub struct ConversationView {
@@ -74,7 +78,11 @@ pub struct ConversationView {
     /// Runs for a moment after a new message of mine. Its state changes fast then, and only
     /// "Delivered" is worth showing.
     fresh: Option<Task<()>>,
-    list: ListState,
+    pub(crate) list: ListState,
+    /// A message that must move down from the upper edge of the list.
+    pub(crate) lowering: Option<(usize, u8)>,
+    /// The message that someone looked for, for a moment.
+    pub(crate) marked: Option<(MessageId, Task<()>)>,
     composer: Entity<TextBox>,
     rows: Rows,
     pub(crate) files: FileBox,
@@ -125,6 +133,8 @@ impl ConversationView {
             dress,
             fresh: None,
             list,
+            lowering: None,
+            marked: None,
             composer,
             rows: Rows::default(),
             files: FileBox::default(),
@@ -359,6 +369,10 @@ impl ConversationView {
         cx.notify();
     }
 
+    pub(crate) fn leave_menu(&mut self) {
+        self.menu = None;
+    }
+
     fn copy(&mut self, text: String, cx: &mut Context<Self>) {
         parts::copy(text, cx);
         self.menu = None;
@@ -423,6 +437,14 @@ impl ConversationView {
             .px(px(10.))
             .py(px(if dress.head { 6. } else { 2. }))
             .rounded(px(8.))
+            .when(self.marked.as_ref().is_some_and(|(id, _)| *id == message.id), |d| {
+                d.bg(theme.mark.opacity(0.6))
+            })
+            .when(self.is_pinned(message.id), |d| {
+                // Beside the text, so nothing moves.
+                let pin = parts::icon("pin", 11., theme.low).absolute();
+                d.child(pin.right(px(-1.)).top(px(if dress.head { 11. } else { 8. })))
+            })
             .child(if dress.head {
                 parts::avatar(&message.author, picture)
             } else {
@@ -508,6 +530,7 @@ impl ConversationView {
             (None, true, Some(Route::Direct)) => "Here now · Direct".into(),
             (None, true, Some(Route::Relay)) => "Here now · Relay".into(),
         };
+        let find = self.find_buttons(theme, cx);
         let color = mine.as_ref().map_or(theme.low, |call| call.color(theme));
         div()
             .flex()
@@ -540,32 +563,44 @@ impl ConversationView {
                     }),
             )
             .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .map(|d| if touch { d.flex_col() } else { d.items_baseline().gap(px(8.)) })
-                    .child(
-                        div()
-                            .id("title")
-                            .role(Role::Heading)
-                            .aria_level(1)
-                            .aria_label(name.clone())
-                            .truncate()
-                            .text_size(px(if touch { 16. } else { 13. }))
-                            .line_height(px(20.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(name),
-                    )
-                    .child(
-                        div()
-                            .map(|d| if touch { d.truncate() } else { d.flex_none() })
-                            .text_size(px(if touch { 13. } else { 12. }))
-                            .line_height(px(18.))
-                            .text_color(color)
-                            .child(status),
-                    ),
+                self.title_button(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .map(|d| if touch { d.flex_col() } else { d.items_baseline().gap(px(8.)) })
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.))
+                                .child(
+                                    div()
+                                        .id("title")
+                                        .role(Role::Heading)
+                                        .aria_level(1)
+                                        .aria_label(name.clone())
+                                        .truncate()
+                                        .text_size(px(if touch { 16. } else { 13. }))
+                                        .line_height(px(20.))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(name),
+                                )
+                                .children(self.pin_count(theme, cx)),
+                        )
+                        .child(
+                            div()
+                                .map(|d| if touch { d.truncate() } else { d.flex_none() })
+                                .text_size(px(if touch { 13. } else { 12. }))
+                                .line_height(px(18.))
+                                .text_color(color)
+                                .child(status),
+                        ),
+                    cx,
+                ),
             )
+            // The buttons of a call need the room on a phone.
+            .when(!(touch && live), |d| d.children(find))
             .children(call)
             .children(buttons)
     }
@@ -668,7 +703,9 @@ impl ConversationView {
                         this.save_file(id, &file, cx);
                     })));
                 }
-                if let Some(message) = self.conversation.messages.get(ix)
+                let message = self.conversation.messages.get(ix);
+                items.extend(message.and_then(|message| self.pin_item(message, theme, cx)));
+                if let Some(message) = message
                     && message.mine
                     && message.content != Content::Deleted
                 {
@@ -715,6 +752,7 @@ impl Render for ConversationView {
         self.rows.borrow_mut().clear();
         self.boxes.borrow_mut().clear();
         let at_end = self.list.is_following_tail();
+        self.lower_soon(window, cx);
         if self.conversation.unread > 0 && window.is_window_active() && at_end {
             self.handle.send(Command::MarkRead(self.conversation.id));
         }

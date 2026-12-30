@@ -2,6 +2,7 @@ mod adding;
 mod calls;
 mod files;
 mod notes;
+mod pins;
 mod real;
 mod removing;
 mod unusual;

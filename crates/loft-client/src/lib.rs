@@ -8,9 +8,11 @@ mod push;
 mod room;
 mod rows;
 mod run;
+mod search;
 
 pub use api::*;
 pub use core::{Config, Core, Effects};
 pub use files::FileSend;
 pub use push::{Notice, read_push};
 pub use run::{Failure, Part, run};
+pub use search::{Found, Search, matches};

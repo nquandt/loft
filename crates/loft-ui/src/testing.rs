@@ -49,6 +49,10 @@ pub const SCENES: &[&str] = &[
     "attic-on",
     "settings",
     "notes",
+    "search",
+    "search-here",
+    "pinned",
+    "found",
     "remove-device",
     "add-device",
     "add-wait",
@@ -70,7 +74,7 @@ type Later = (u64, Box<dyn FnOnce(&mut Fake)>);
 
 struct Fake {
     snapshot: Snapshot,
-    count: u8,
+    count: u32,
     meeting: bool,
 }
 
@@ -107,6 +111,28 @@ pub fn visit(loft: &mut Loft, scene: &str, window: &mut Window, cx: &mut Context
         "add-this" | "add-same" | "add-other" => return loft.start.jump(Way::Code, false),
         "add-words" => return loft.start.jump(Way::Words, false),
         "check" => return loft.start.jump(Way::New, true),
+        "search" => {
+            loft.open_finder(false, true, window, cx);
+            return write(loft, "the", window, cx);
+        }
+        "search-here" | "pinned" => {
+            if let Some(id) = first_conversation {
+                loft.go(Place::Conversation(id), window, cx);
+            }
+            loft.open_finder(true, scene == "search-here", window, cx);
+            if scene == "search-here" {
+                write(loft, "again", window, cx);
+            }
+            return;
+        }
+        "found" => {
+            let long = loft.snapshot.conversations[0].clone();
+            loft.go(Place::Conversation(long.id), window, cx);
+            if let Some(view) = loft.conversation(long.id, window, cx) {
+                view.update(cx, |view, cx| view.jump(long.messages[120].id, cx));
+            }
+            return;
+        }
         "talk" | "states" | "files" => first_conversation.map(Place::Conversation),
         "ringing" | "calling" => {
             let calls = scene == "ringing";
@@ -144,6 +170,12 @@ pub fn visit(loft: &mut Loft, scene: &str, window: &mut Window, cx: &mut Context
     };
     if let Some(place) = place {
         loft.go(place, window, cx);
+    }
+}
+
+fn write(loft: &Loft, text: &str, window: &mut Window, cx: &mut Context<Loft>) {
+    if let Some(finder) = loft.finder().cloned() {
+        finder.update(cx, |finder, cx| finder.write(text, window, cx));
     }
 }
 
@@ -195,6 +227,10 @@ impl Fake {
         match scene {
             "states" => fake.states(),
             "files" => fake.files(),
+            "search-here" | "pinned" => fake.change(0, |c| {
+                c.pinned = [7, 2].map(|at| c.messages[at].id).to_vec();
+            }),
+            "found" => fake.long(),
             "offline" => {
                 fake.snapshot.online = false;
                 fake.change(0, |c| c.here = false);
@@ -242,8 +278,10 @@ impl Fake {
     }
 
     fn id(&mut self) -> [u8; 32] {
-        self.count = self.count.wrapping_add(1);
-        [self.count; 32]
+        self.count += 1;
+        let mut id = [0; 32];
+        id[..4].copy_from_slice(&self.count.to_le_bytes());
+        id
     }
 
     /// The person exists on this device.
@@ -271,6 +309,7 @@ impl Fake {
             here: false,
             route: None,
             messages: Arc::new(notes),
+            pinned: Vec::new(),
             sending: Vec::new(),
         }));
         if !with_friends {
@@ -345,6 +384,20 @@ impl Fake {
             messages.push(self.message("Sam", true, ago, Content::Text(text.into()), Some(state)));
         }
         self.change(0, |c| c.messages = Arc::new(messages));
+    }
+
+    /// So many messages that most are far from the screen.
+    fn long(&mut self) {
+        let messages: Vec<_> = (0..300)
+            .map(|n| {
+                let text = format!("Line-{n}. {}", "It goes on. ".repeat(n as usize % 13));
+                self.message("Kim", false, 3000 - n * 7, Content::Text(text), None)
+            })
+            .collect();
+        self.change(0, |c| {
+            c.pinned = [2, 120].map(|at| messages[at].id).to_vec();
+            c.messages = Arc::new(messages);
+        });
     }
 
     /// Every state that a file can be in.
@@ -438,6 +491,7 @@ impl Fake {
             here,
             route: here.then_some(Route::Direct),
             messages: Arc::new(messages),
+            pinned: Vec::new(),
             sending: Vec::new(),
         }));
     }
@@ -602,7 +656,14 @@ impl Fake {
             Command::Send { conversation: id, text } => return self.send(id, text),
             Command::Delete { conversation, message } => {
                 self.change_message(conversation, message, |m| m.content = Content::Deleted);
+                self.change_id(conversation, |c| c.pinned.retain(|id| *id != message));
             }
+            Command::Pin { conversation, message, on } => self.change_id(conversation, |c| {
+                c.pinned.retain(|id| *id != message);
+                if on {
+                    c.pinned.insert(0, message);
+                }
+            }),
             Command::SendFiles { conversation, files } => {
                 let me = self.snapshot.my_name.clone();
                 for new in files {

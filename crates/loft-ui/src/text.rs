@@ -93,7 +93,8 @@ pub fn when(at_ms: u64) -> String {
         0 => clock(at_ms),
         1 => "Yesterday".into(),
         2..=6 => at.strftime("%A").to_string(),
-        _ => at.strftime("%-d %b").to_string(),
+        _ if at.year() == now.year() => at.strftime("%-d %b").to_string(),
+        _ => at.strftime("%-d %b %Y").to_string(),
     }
 }
 

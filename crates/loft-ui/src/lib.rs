@@ -7,6 +7,7 @@ mod file_views;
 mod files;
 mod parts;
 mod pictures;
+mod pins;
 mod qr;
 #[cfg(feature = "testing")]
 pub mod testing;
@@ -206,6 +207,7 @@ pub fn open(
 
 fn bind_keys(host: &Host, cx: &mut App) {
     use text_box::*;
+    use views::search::{SearchAll, SearchHere};
     const BOX: Option<&str> = Some("TextBox");
     macro_rules! bind {
         ($($keys:literal => $action:ident)*) => {
@@ -237,6 +239,13 @@ fn bind_keys(host: &Host, cx: &mut App) {
     }
     // Copy also takes text selected in the messages, so it is not bound to the box alone.
     cx.bind_keys([KeyBinding::new("cmd-c", Copy, None), KeyBinding::new("ctrl-c", Copy, None)]);
+    // The page is one picture for a browser, so its own search finds nothing here.
+    cx.bind_keys([
+        KeyBinding::new("cmd-k", SearchAll, None),
+        KeyBinding::new("ctrl-k", SearchAll, None),
+        KeyBinding::new("cmd-f", SearchHere, None),
+        KeyBinding::new("ctrl-f", SearchHere, None),
+    ]);
     if !host.browser_paste {
         bind! { "cmd-v" => Paste "ctrl-v" => Paste }
     }

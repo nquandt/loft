@@ -17,6 +17,12 @@ pub enum Payload {
     Name(String),
     /// One file. A text that goes with it is a message of its own.
     File(FileInfo),
+    /// Pins a message of anyone in the conversation, or takes the pin off. It travels in
+    /// `Body::QUIET`.
+    Pin {
+        message: RecordHash,
+        on: bool,
+    },
 }
 
 pub const MAX_TEXT: usize = 32 * 1024;
@@ -74,6 +80,8 @@ pub struct Conversation {
     /// Who asked to delete what. A request can arrive before the message.
     deletions: HashSet<(PersonId, RecordHash)>,
     names: BTreeMap<PersonId, (Position, String)>,
+    /// The last word about each message. It can arrive before the message.
+    pins: HashMap<RecordHash, (Position, bool)>,
     changes: Vec<FileChange>,
 }
 
@@ -123,6 +131,17 @@ impl Conversation {
                 }
                 return;
             }
+            Opened::Payload(Payload::Pin { message, on }) => {
+                self.remove(position.hash);
+                let newer = self
+                    .pins
+                    .get(&message)
+                    .is_none_or(|(old, _)| history_order(old, &position).is_lt());
+                if newer {
+                    self.pins.insert(message, (position, on));
+                }
+                return;
+            }
             Opened::Locked => Content::Locked,
             Opened::Unknown => Content::Unknown,
         };
@@ -168,12 +187,31 @@ impl Conversation {
         self.names.get(&person).map(|(_, name)| name.as_str())
     }
 
+    fn message(&self, hash: RecordHash) -> Option<&Message> {
+        self.clocks.get(&hash).and_then(|clock| self.messages.get(&(*clock, hash)))
+    }
+
     /// May `person` delete this message?
     pub fn can_delete(&self, person: PersonId, message: RecordHash) -> bool {
-        self.clocks
-            .get(&message)
-            .and_then(|clock| self.messages.get(&(*clock, message)))
-            .is_some_and(|m| m.author == person && m.content != Content::Deleted)
+        self.message(message).is_some_and(|m| m.author == person && m.content != Content::Deleted)
+    }
+
+    /// Everyone in the conversation may. There must be something to see, so nothing deleted.
+    pub fn can_pin(&self, message: RecordHash) -> bool {
+        self.message(message)
+            .is_some_and(|m| matches!(m.content, Content::Text(_) | Content::File(_)))
+    }
+
+    /// The pinned messages, the newest pin first.
+    pub fn pinned(&self) -> Vec<RecordHash> {
+        let mut pinned: Vec<_> = self
+            .pins
+            .iter()
+            .filter(|(message, (_, on))| *on && self.can_pin(**message))
+            .map(|(message, (position, _))| (position, *message))
+            .collect();
+        pinned.sort_by(|(a, _), (b, _)| history_order(b, a));
+        pinned.into_iter().map(|(_, message)| message).collect()
     }
 }
 
@@ -279,6 +317,54 @@ mod tests {
         c.add(at(2, 5), KIM, 7, Opened::Payload(Payload::File(bad)));
         assert_eq!(shown(&c), [Content::Deleted, Content::Unknown]);
         assert_eq!(c.take_file_changes(), []);
+    }
+
+    fn pin(hash: u8, on: bool) -> Opened {
+        Opened::Payload(Payload::Pin { message: RecordHash([hash; 32]), on })
+    }
+
+    #[test]
+    fn pins_end_equal_in_any_order_of_arrival() {
+        let all = [
+            (at(0, 1), KIM, text("a")),
+            (at(1, 2), KIM, text("b")),
+            (at(2, 3), KIM, text("c")),
+            (at(3, 4), SAM, pin(1, true)),
+            // At the same moment: the higher hash counts.
+            (at(4, 8), KIM, pin(1, false)),
+            (at(4, 9), SAM, pin(1, true)),
+            (at(4, 6), SAM, pin(2, true)),
+            (at(4, 7), KIM, pin(2, false)),
+            (at(5, 5), KIM, pin(3, true)),
+            (at(6, 11), KIM, text("d")),
+            (at(7, 12), SAM, pin(11, true)),
+            (at(8, 13), KIM, delete(11)),
+        ];
+        let hashes = |c: &Conversation| c.pinned().iter().map(|h| h.0[0]).collect::<Vec<_>>();
+        for step in [1, 5, 7, 11] {
+            for turn in 0..all.len() {
+                let mut c = Conversation::default();
+                for i in 0..all.len() {
+                    let (position, author, opened) = all[(i * step + turn) % all.len()].clone();
+                    c.add(position, author, 0, opened);
+                }
+                assert_eq!(hashes(&c), [3, 1], "the newest pin first");
+                assert_eq!(c.messages().count(), 4, "a pin is no message");
+            }
+        }
+    }
+
+    #[test]
+    fn only_what_can_be_seen_is_pinned() {
+        let mut c = Conversation::default();
+        c.add(at(1, 2), SAM, 0, pin(1, true));
+        assert!(c.pinned().is_empty(), "the message is not here yet");
+        c.add(at(0, 1), KIM, 0, Opened::Locked);
+        assert!(c.pinned().is_empty() && !c.can_pin(RecordHash([1; 32])));
+        c.add(at(0, 1), KIM, 0, text("open"));
+        assert!(c.pinned() == [RecordHash([1; 32])] && c.can_pin(RecordHash([1; 32])));
+        c.add(at(2, 3), KIM, 0, delete(1));
+        assert!(c.pinned().is_empty() && !c.can_pin(RecordHash([1; 32])));
     }
 
     #[test]

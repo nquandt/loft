@@ -66,6 +66,8 @@ pub enum Typing {
     Words,
     /// Links: as `Words`.
     Link,
+    /// Something to look for: as `Words`.
+    Search,
 }
 
 impl Typing {
@@ -649,12 +651,13 @@ impl EntityInputHandler for TextBox {
             autocapitalize: match self.typing {
                 Typing::Message => Autocapitalize::Sentences,
                 Typing::Name => Autocapitalize::Words,
-                Typing::Words | Typing::Link => Autocapitalize::None,
+                Typing::Words | Typing::Link | Typing::Search => Autocapitalize::None,
             },
             suggestions: message,
             input_action: match self.typing {
                 Typing::Message if cx.global::<Host>().touch => TextInputAction::Enter,
                 Typing::Message => TextInputAction::Send,
+                Typing::Search => TextInputAction::Search,
                 _ => TextInputAction::Done,
             },
         }

@@ -62,6 +62,7 @@ impl Loft {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child("loft"),
                     )
+                    .child(self.search_button(theme, cx))
                     .child(self.open_button("plus", "New conversation", Place::New, theme, cx))
                     .child(self.open_button("gear", "Settings", Place::Settings, theme, cx)),
             )
@@ -106,6 +107,7 @@ impl Loft {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child("loft"),
                     )
+                    .child(self.search_button(theme, cx))
                     .child(self.open_button("plus", "New conversation", Place::New, theme, cx)),
             )
             .child(div().id("list").flex_1().min_h_0().overflow_y_scroll().child(
@@ -129,6 +131,11 @@ impl Loft {
                     )
                     .child(self.open_button("gear", "Settings", Place::Settings, theme, cx)),
             )
+    }
+
+    fn search_button(&self, theme: Theme, cx: &mut Context<Self>) -> impl IntoElement {
+        parts::icon_button("search", "Search everything", theme, cx)
+            .on_click(cx.listener(|this, _, window, cx| this.open_finder(false, true, window, cx)))
     }
 
     fn open_button(
