@@ -19,6 +19,8 @@ base → adapter → testkit → feature → client → interface → program �
 - No re-exports of other loft crates. No shared state struct with public fields.
 - Add a crate or a dependency only when code needs it.
 
+The older projects `connect` and `skiff` were lab experiments. Learn from them, but do not copy or depend on their code.
+
 `trials/` is throwaway code, outside the workspace. The product never depends on it.
 
 ## Before a commit
