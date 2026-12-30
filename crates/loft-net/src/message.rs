@@ -136,6 +136,7 @@ mod kind {
     pub const CALL_CANDIDATE: u16 = 33;
     pub const CALL_MIC: u16 = 34;
     pub const CALL_END: u16 = 35;
+    // 40 to 49 are for `direct::Signal`.
     pub const ADD_DEVICE: u16 = 60;
 }
 

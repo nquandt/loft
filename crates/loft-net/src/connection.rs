@@ -9,7 +9,8 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
 
 use crate::{
     Message, Peer,
-    wire::{self, MAX_FRAME, Reader, WireError},
+    direct::{Inbound, News, Orders, Outbound, Shared, Signal},
+    wire::{MAX_FRAME, Reader, WireError},
 };
 
 /// Tells apart two connections with the same peer.
@@ -127,7 +128,14 @@ fn code(reason: Reason) -> u32 {
 /// Bytes that wait in memory for one connection before QUIC takes them. One full frame fits.
 const QUEUE: usize = MAX_FRAME;
 
-type Queued = (Vec<u8>, OwnedSemaphorePermit);
+/// An encoded message.
+pub(crate) struct Frame {
+    pub bytes: Vec<u8>,
+    /// Better lost than sent through a relay.
+    pub only_direct: bool,
+}
+
+type Queued = (Frame, OwnedSemaphorePermit);
 
 /// Sends messages, in order. All clones share one queue.
 #[derive(Clone)]
@@ -135,6 +143,7 @@ pub struct Sender {
     link: Link,
     space: Arc<Semaphore>,
     queue: mpsc::UnboundedSender<Queued>,
+    direct: Arc<Shared>,
 }
 
 /// How packets travel to a peer now.
@@ -143,6 +152,15 @@ pub enum Route {
     Direct,
     /// Through a relay, which sees no content.
     Relay,
+}
+
+fn route(link: &Link, direct: &Shared) -> Option<Route> {
+    if direct.is_direct() {
+        return Some(Route::Direct);
+    }
+    let paths = link.conn.paths();
+    let path = paths.iter().find(|path| path.is_selected())?;
+    Some(if path.is_relay() { Route::Relay } else { Route::Direct })
 }
 
 /// The first byte of a datagram with voice. `Inner::probe` sends others.
@@ -167,30 +185,49 @@ impl Sender {
 
     /// `None` while no path is chosen.
     pub fn route(&self) -> Option<Route> {
-        let paths = self.link.conn.paths();
-        let path = paths.iter().find(|path| path.is_selected())?;
-        Some(if path.is_relay() { Route::Relay } else { Route::Direct })
+        route(&self.link, &self.direct)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn direct_state(&self) -> Arc<Shared> {
+        self.direct.clone()
     }
 
     /// Starts the task that writes. `first` goes before all messages.
     pub(crate) fn start(
         link: Link,
-        mut stream: SendStream,
+        stream: SendStream,
         first: Option<Vec<u8>>,
         stall: Duration,
+        (direct, mut orders): (Arc<Shared>, Orders),
     ) -> Self {
         let (queue, mut queued) = mpsc::unbounded_channel::<Queued>();
-        let writer = link.clone();
+        let mut out = Outbound::new(stream, direct.clone(), stall);
+        let sender = Self { link, space: Arc::new(Semaphore::new(QUEUE)), queue, direct };
+        // Only the caller's senders keep the queue open.
+        let writer = sender.link.clone();
+        let shared = sender.direct.clone();
         task::spawn(async move {
             let write = async {
                 if let Some(frame) = first {
-                    wire::write(&mut stream, &frame, stall).await?;
+                    out.write(&frame).await?;
                 }
-                // The permit makes space again when the frame is written.
-                while let Some((frame, _permit)) = queued.recv().await {
-                    wire::write(&mut stream, &frame, stall).await?;
+                loop {
+                    tokio::select! {
+                        biased;
+                        () = out.died() => out.back().await?,
+                        Some(order) = orders.recv() => out.obey(order).await?,
+                        // The permit makes space again when the frame is written.
+                        next = queued.recv() => match next {
+                            Some((frame, _permit)) => {
+                                if !frame.only_direct || route(&writer, &shared) == Some(Route::Direct) {
+                                    out.write(&frame.bytes).await?;
+                                }
+                            }
+                            None => return Ok(()),
+                        },
+                    }
                 }
-                Ok(())
             };
             tokio::select! {
                 result = write => if let Err(error) = result {
@@ -199,17 +236,18 @@ impl Sender {
                 _ = writer.conn.closed() => {}
             }
         });
-        Self { link, space: Arc::new(Semaphore::new(QUEUE)), queue }
+        sender
     }
 
     /// Waits while the queue is full: that is how a slow peer slows the caller. `Ok` means
     /// queued, not delivered. Dropping the future sends the whole message or nothing.
     pub async fn send(&self, message: &Message) -> Result<(), SendError> {
-        self.send_frame(message.encode().ok_or(SendError::TooLarge)?).await
+        let bytes = message.encode().ok_or(SendError::TooLarge)?;
+        self.send_frame(Frame { bytes, only_direct: false }).await
     }
 
-    pub(crate) async fn send_frame(&self, frame: Vec<u8>) -> Result<(), SendError> {
-        let size = u32::try_from(frame.len()).map_err(|_| SendError::TooLarge)?;
+    pub(crate) async fn send_frame(&self, frame: Frame) -> Result<(), SendError> {
+        let size = u32::try_from(frame.bytes.len()).map_err(|_| SendError::TooLarge)?;
         let closed = || SendError::Closed(self.link.reason());
         let permit = tokio::select! {
             biased;
@@ -233,12 +271,15 @@ pub struct Connection {
     id: ConnectionId,
     peer: Peer,
     sender: Sender,
-    reader: Reader,
+    /// In a box, because `Event` carries connections by value.
+    reader: Box<Reader>,
+    /// While the peer sends over a direct channel.
+    inbound: Option<Inbound>,
 }
 
 impl Connection {
     pub(crate) fn new(id: ConnectionId, peer: Peer, sender: Sender, reader: Reader) -> Self {
-        Self { id, peer, sender, reader }
+        Self { id, peer, sender, reader: Box::new(reader), inbound: None }
     }
 
     pub fn id(&self) -> ConnectionId {
@@ -262,7 +303,7 @@ impl Connection {
     /// can send only until the QUIC window is full.
     pub async fn receive(&mut self) -> Result<Message, Reason> {
         loop {
-            let error = match self.reader.frame(MAX_FRAME).await {
+            let error = match self.frame().await {
                 Ok(frame) => match Message::decode(&frame) {
                     Ok(Some(message)) => return Ok(message),
                     // From a newer version.
@@ -272,6 +313,45 @@ impl Connection {
                 Err(error) => error,
             };
             return Err(self.sender.link.close_for(error));
+        }
+    }
+
+    /// The next message as bytes, from the way that the peer uses now.
+    async fn frame(&mut self) -> Result<Vec<u8>, WireError> {
+        loop {
+            if let Some(inbound) = &mut self.inbound {
+                if let Some(frame) = inbound.frame()? {
+                    return Ok(frame);
+                }
+                if inbound.is_over() {
+                    self.inbound = None;
+                }
+            }
+            let frame = match &mut self.inbound {
+                Some(inbound) => tokio::select! {
+                    biased;
+                    frame = self.reader.frame(MAX_FRAME) => frame?,
+                    piece = inbound.read() => {
+                        inbound.push(&piece);
+                        continue;
+                    }
+                },
+                None => self.reader.frame(MAX_FRAME).await?,
+            };
+            let direct = &self.sender.direct;
+            match (Signal::decode(&frame)?, &mut self.inbound) {
+                (None, None) => return Ok(frame),
+                (Some(Signal::Start(attempt)), None) => {
+                    self.inbound = Some(Inbound::new(attempt, direct));
+                }
+                (Some(signal @ (Signal::Rest(..) | Signal::Back)), Some(inbound)) => {
+                    inbound.rest(signal)?;
+                }
+                // On the wrong way, so the order would be lost.
+                (None | Some(Signal::Start(_)), Some(_))
+                | (Some(Signal::Rest(..) | Signal::Back), None) => return Err(WireError::Broken),
+                (Some(signal), _) => direct.tell(News::Signal(signal)),
+            }
         }
     }
 }

@@ -7,6 +7,9 @@
 //! On native targets, `Net::start` and all async methods need a tokio runtime with time and I/O.
 
 mod connection;
+// Without WebRTC, native programs never use the half of it that a channel drives.
+#[cfg_attr(not(any(test, target_arch = "wasm32")), allow(dead_code))]
+mod direct;
 mod hello;
 mod hub;
 mod keep;

@@ -140,6 +140,7 @@ where
             }
         }
         settle(open, &mut store, &mut core, Some(&hub), worker).await?;
+        hub.allow_direct(core.may_be_direct());
         let now_wanted = core.wanted();
         if now_wanted != wanted {
             wanted = now_wanted;

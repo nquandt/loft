@@ -3953,6 +3953,7 @@ dependencies = [
  "getrandom 0.4.4",
  "iroh",
  "iroh-relay",
+ "js-sys",
  "loft-data",
  "loft-log",
  "n0-future",
@@ -3962,6 +3963,7 @@ dependencies = [
  "tokio",
  "wasm-bindgen",
  "wasm-bindgen-futures",
+ "web-sys",
 ]
 
 [[package]]

@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     fmt,
     net::SocketAddr,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
@@ -9,7 +9,7 @@ use iroh::{
     Endpoint, EndpointAddr, EndpointId, RelayMode, RelayUrl, TransportAddr,
     endpoint::{self, QuicTransportConfig, Side, VarInt, presets},
 };
-use loft_data::SecretKey;
+use loft_data::{DeviceId, SecretKey};
 use n0_future::{
     task::{self, AbortOnDropHandle},
     time::{Duration, Instant, sleep, timeout},
@@ -20,6 +20,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, watch};
 use crate::{
     ConnectionKey, ConnectionSecret, Peer,
     connection::{Connection, ConnectionId, Link, Reason, Sender},
+    direct::{self, Allowed},
     hello::{self, ALPN, Instance},
     keep,
     wire::{self, Reader},
@@ -193,6 +194,7 @@ pub(crate) struct Inner {
     /// Changes when a connection comes or goes.
     pub changed: watch::Sender<()>,
     pub wake: watch::Sender<()>,
+    allowed: watch::Sender<Allowed>,
 }
 
 struct State {
@@ -296,6 +298,7 @@ impl Net {
             state: Mutex::new(State { current: HashMap::new(), next: 0, events: Some(events) }),
             changed: watch::Sender::new(()),
             wake: watch::Sender::new(()),
+            allowed: watch::Sender::default(),
         });
         let (wanted, receive_wanted) = watch::channel(BTreeMap::new());
         let tasks = [
@@ -330,6 +333,17 @@ impl Net {
     pub fn keep_connected(&self, addresses: impl IntoIterator<Item = Address>) {
         let wanted = addresses.into_iter().map(|a| (a.connection_key, a)).collect();
         self.wanted.send_replace(wanted);
+    }
+
+    /// Lets web apps open a direct path to these devices while they are connected. That tells them
+    /// the network addresses of this device, so it is for friends only. Each call replaces the
+    /// whole set.
+    pub fn allow_direct(&self, devices: BTreeSet<DeviceId>) {
+        self.inner.allowed.send_if_modified(|allowed| {
+            let changed = *allowed != devices;
+            *allowed = devices;
+            changed
+        });
     }
 
     /// Call it when the app comes back to the front or the network changed. It ends all waiting
@@ -508,7 +522,9 @@ impl Inner {
         let id = ConnectionId(state.next);
         let choice = theirs.unwrap_or(state.next);
         let first = theirs.is_none().then(|| wire::greeting_bytes(&Chosen { choice }));
-        let sender = Sender::start(link.clone(), send, first, self.limits.stall);
+        let (shared, orders, news) = direct::Shared::new();
+        let sender =
+            Sender::start(link.clone(), send, first, self.limits.stall, (shared.clone(), orders));
         let connection = Connection::new(id, peer, sender, reader);
         let since = Instant::now();
         let current = Current { id, peer, link: link.clone(), instance, choice, since, place };
@@ -517,6 +533,14 @@ impl Inner {
         drop(state);
         self.changed.send_replace(());
 
+        task::spawn(direct::negotiate(
+            link.conn.clone(),
+            peer.device,
+            self.me < key,
+            shared,
+            news,
+            (self.allowed.subscribe(), self.wake.subscribe()),
+        ));
         let (inner, link) = (self.clone(), link.clone());
         task::spawn(async move {
             link.conn.closed().await;
