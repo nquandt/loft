@@ -1,5 +1,6 @@
 //! Records and IDs that are stored or sent. No I/O.
 
+mod additions;
 mod control;
 mod device_list;
 mod entry;

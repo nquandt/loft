@@ -12,6 +12,10 @@ pub enum Control {
     Devices(SignedDeviceList),
     /// A room key, sealed to each device and to each member's recovery key.
     Key { id: KeyId, sealed: Vec<SealedKey> },
+    /// A member's list with devices that others of theirs added. A kind of its own: versions of loft
+    /// that do not know it keep the entry and go on, but they would refuse such a list in `Devices`
+    /// and everything after it.
+    Added(SignedDeviceList),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
