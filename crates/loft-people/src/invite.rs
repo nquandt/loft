@@ -6,11 +6,10 @@
 //! Both sides keep only their own values and read the whole mailbox each time. That makes every
 //! step safe to repeat after a restart.
 
-use bip39::Language;
 use loft_data::{DeviceList, RoomId, SignedDeviceList};
 use serde::{Deserialize, Serialize};
 
-use crate::{InviteLink, Mailbox};
+use crate::{InviteLink, Mailbox, words::three_words};
 
 pub const INVITE_LIFE_MS: u64 = 7 * 24 * 60 * 60 * 1000;
 const MAX_NAME: usize = 100;
@@ -104,13 +103,7 @@ fn words(
     joiner: (&Card, &[u8; 32]),
 ) -> Option<[String; 3]> {
     let all = postcard::to_allocvec(&(link, inviter, joiner)).ok()?;
-    let hash = blake3::derive_key("loft/1 invite words", &all);
-    let list = Language::English.word_list();
-    let word = |i: usize| {
-        let number = u16::from_le_bytes([*hash.get(2 * i)?, *hash.get(2 * i + 1)?]);
-        list.get(usize::from(number) % list.len()).map(|w| (*w).to_owned())
-    };
-    Some([word(0)?, word(1)?, word(2)?])
+    three_words(&blake3::derive_key("loft/1 invite words", &all))
 }
 
 impl Invited {

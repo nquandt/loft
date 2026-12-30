@@ -1,3 +1,4 @@
+mod adding;
 mod calls;
 mod real;
 mod unusual;
@@ -130,21 +131,7 @@ fn a_second_device_gets_everything_even_with_the_first_one_off() {
 
 /// Any link that names the attic is enough for a new device.
 fn attic_link(w: &World) -> String {
-    let link = loft_link(w.attic.connection_secret().public().0);
-    format!("https://loft.example/#a={link}")
-}
-
-fn loft_link(attic: [u8; 32]) -> String {
-    const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-    let bytes = [attic, [0; 32]].concat();
-    let mut out = String::new();
-    for chunk in bytes.chunks(3) {
-        let n = chunk.iter().fold(0u32, |n, b| n << 8 | u32::from(*b)) << (8 * (3 - chunk.len()));
-        for i in 0..=chunk.len() {
-            out.push(char::from(ALPHABET[(n >> (18 - 6 * i)) as usize & 63]));
-        }
-    }
-    out
+    w.attic.place_link("https://loft.example")
 }
 
 #[test]

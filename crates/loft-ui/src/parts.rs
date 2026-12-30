@@ -188,6 +188,18 @@ pub fn card(theme: Theme) -> Div {
         .rounded(px(12.))
 }
 
+/// For two people or two devices to compare.
+pub fn three_words(words: &[String; 3], theme: Theme) -> Div {
+    card(theme).gap(px(4.)).children(words.iter().map(|word| {
+        div()
+            .text_size(px(26.))
+            .line_height(px(36.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_center()
+            .child(word.clone())
+    }))
+}
+
 pub fn menu(theme: Theme) -> Div {
     div()
         .flex()

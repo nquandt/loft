@@ -1,6 +1,6 @@
 //! From an invite link to a conversation: make or open the link, call, compare three words.
 
-use gpui::{AnyElement, Context, Div, FontWeight, div, prelude::*, px};
+use gpui::{AnyElement, Context, div, prelude::*, px};
 use loft_client::{Command, InviteId, InviteState};
 
 use crate::{
@@ -9,17 +9,6 @@ use crate::{
     parts::{self, Kind},
     theme::Theme,
 };
-
-fn three_words(words: &[String; 3], theme: Theme) -> Div {
-    parts::card(theme).gap(px(4.)).children(words.iter().map(|word| {
-        div()
-            .text_size(px(26.))
-            .line_height(px(36.))
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_center()
-            .child(word.clone())
-    }))
-}
 
 impl Loft {
     pub(crate) fn new_page(&self, wide: bool, theme: Theme, cx: &mut Context<Self>) -> AnyElement {
@@ -157,7 +146,7 @@ impl Loft {
                         theme,
                         cx,
                     ))
-                    .child(three_words(words, theme))
+                    .child(parts::three_words(words, theme))
                     .child(parts::small(
                         "Do not compare by text message. Someone else could answer.",
                         theme.low,
@@ -175,7 +164,7 @@ impl Loft {
                         theme,
                         cx,
                     ))
-                    .child(three_words(words, theme))
+                    .child(parts::three_words(words, theme))
                     .child(cancel("Cancel", cx))
             }
             InviteState::Asked { name, words: None } => {

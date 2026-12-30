@@ -10,6 +10,8 @@ use crate::{DeviceId, PersonId};
 pub enum Purpose {
     Entry,
     DeviceList,
+    /// One device lets another one in.
+    AddDevice,
     Hello,
 }
 
@@ -18,6 +20,7 @@ impl Purpose {
         let context: &[u8] = match self {
             Purpose::Entry => b"loft/1 entry\0",
             Purpose::DeviceList => b"loft/1 device list\0",
+            Purpose::AddDevice => b"loft/1 add device\0",
             Purpose::Hello => b"loft/1 hello\0",
         };
         [context, bytes].concat()
@@ -62,6 +65,11 @@ impl fmt::Debug for SecretKey {
 /// An Ed25519 signature, in two halves because serde has no 64-byte arrays.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Sig([u8; 32], [u8; 32]);
+
+impl Sig {
+    /// Valid for nothing.
+    pub(crate) const NONE: Self = Self([0; 32], [0; 32]);
+}
 
 /// `key` is the public key inside a `DeviceId` or `PersonId`.
 pub fn verify(key: &[u8; 32], purpose: Purpose, bytes: &[u8], sig: &Sig) -> bool {

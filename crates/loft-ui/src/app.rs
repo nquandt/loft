@@ -18,7 +18,10 @@ use crate::{
     parts,
     text_box::{BoxEvent, TextBox, Typing},
     theme::Theme,
-    views::start::Start,
+    views::{
+        adding::{Adding, is_add_link},
+        start::Start,
+    },
 };
 
 /// From this width the list and the conversation stand side by side.
@@ -63,6 +66,7 @@ pub struct Loft {
     pub(crate) snapshot: Arc<Snapshot>,
     pub(crate) place: Place,
     pub(crate) start: Start,
+    pub(crate) adding: Adding,
     /// For links that a person pastes, and why the last one was refused.
     pub(crate) link: Entity<TextBox>,
     pub(crate) link_problem: Option<&'static str>,
@@ -120,6 +124,7 @@ impl Loft {
             handle,
             place: Place::Home,
             start,
+            adding: Adding::new(window, cx),
             link,
             link_problem: None,
             waiting_link: None,
@@ -159,6 +164,12 @@ impl Loft {
             && old.stage != new.stage
         {
             self.start.new_words(words);
+        }
+        if new.stage == Stage::Welcome
+            && !self.goes_to_home_screen(cx)
+            && let Some(link) = self.waiting_link.take_if(|link| is_add_link(link))
+        {
+            self.open_add_link(link, window, cx);
         }
         if new.stage == Stage::Ready && old.stage != Stage::Ready {
             self.start.clear(window, cx);
@@ -213,6 +224,11 @@ impl Loft {
     }
 
     pub(crate) fn go(&mut self, place: Place, window: &mut Window, cx: &mut Context<Self>) {
+        if place == Place::AddDevice {
+            self.show_code(window, cx);
+        } else if self.place == Place::AddDevice {
+            self.handle.send(Command::StopAddCode);
+        }
         self.place = place;
         self.copied = None;
         self.link_problem = None;
@@ -281,7 +297,14 @@ impl Loft {
     /// A link that was opened outside loft, or pasted. It waits if there is no person yet.
     pub fn open_link(&mut self, link: &str, window: &mut Window, cx: &mut Context<Self>) {
         let link = link.trim().to_string();
-        if self.snapshot.stage != Stage::Ready {
+        let can_add = match self.snapshot.stage {
+            Stage::Ready => true,
+            Stage::Welcome => !self.goes_to_home_screen(cx),
+            _ => false,
+        };
+        if can_add && is_add_link(&link) {
+            self.open_add_link(link, window, cx);
+        } else if self.snapshot.stage != Stage::Ready {
             self.start.use_link(&link, window, cx);
             self.waiting_link = Some(link);
             cx.notify();
@@ -591,7 +614,7 @@ impl Render for Loft {
                     .child(parts::title("This is an old copy of loft", cx))
                     .child(parts::say(
                         "It came from a backup or another computer, and your other devices have newer messages. \
-                         Start over here, then add this device again with your 24 words. Your messages come back from the attic.",
+                         Start over here, then add this device again with one of the others. Your messages come back.",
                         theme,
                         cx,
                     ))

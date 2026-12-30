@@ -4,6 +4,7 @@ mod app;
 mod assets;
 mod conversation;
 mod parts;
+mod qr;
 #[cfg(feature = "testing")]
 pub mod testing;
 mod text;
@@ -51,6 +52,9 @@ pub struct Host {
     /// Makes voice calls, if the program can. Runs inside the person's tap.
     pub calls: Option<Rc<dyn Fn(CallAction)>>,
     pub call: Option<Call>,
+    /// Opens the camera to scan a code, if there is one. What it sees goes to `Loft::scanned`. Runs
+    /// inside the person's tap.
+    pub scan: Option<Rc<dyn Fn()>>,
     /// Opens the system's share sheet with a link.
     pub share: Option<Share>,
 }
@@ -73,6 +77,7 @@ impl Default for Host {
             turn_on_notifications: None,
             calls: None,
             call: None,
+            scan: None,
             share: None,
         }
     }

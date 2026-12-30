@@ -239,7 +239,7 @@ fn explain(error: &StoreError) -> Failure {
             "loft needs your permission to use the key store of this computer."
         }
         StoreError::KeyLost | StoreError::WrongKey => {
-            "The key for the data on this device is gone. Add the device again with your 24 words."
+            "The key for the data on this device is gone. This device must be added again."
         }
         StoreError::Unavailable(_) => {
             "This browser does not let loft store anything. A private window may be the reason."

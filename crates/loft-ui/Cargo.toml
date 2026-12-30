@@ -17,6 +17,7 @@ gpui.workspace = true
 jiff = { version = "1", features = ["js"] }
 loft-client.workspace = true
 log = "0.4"
+qrcodegen = "1.8"
 unicode-segmentation = "1.10"
 
 [dev-dependencies]

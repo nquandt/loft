@@ -2,7 +2,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{DeviceId, PersonId, Purpose, SealKey, SecretKey, Sig, verify};
 
-/// The devices of one person, signed by the person's approval key.
+/// The devices of one person. The person's approval key signs the root of it; `additions` says who
+/// may add to that.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeviceList {
     pub person: PersonId,
@@ -23,7 +24,7 @@ pub struct ListedDevice {
     pub label: String,
 }
 
-/// A device list as it is sent and stored.
+/// A device list as it is sent and stored: a root, or a root with additions.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SignedDeviceList {
     bytes: Vec<u8>,
@@ -44,12 +45,21 @@ impl DeviceList {
         Some(SignedDeviceList { bytes, sig })
     }
 
-    /// Does this list correctly follow `old`? A removed device stays removed.
+    /// Does this root correctly follow the root `old`? A removed device stays removed.
     pub fn follows(&self, old: &DeviceList) -> bool {
         self.person == old.person
             && self.number > old.number
             && self.recovery == old.recovery
             && old.removed.iter().all(|gone| self.removed.contains(gone))
+    }
+
+    /// Does it have a newer root than `old`, or a device that is missing there?
+    pub fn adds_to(&self, old: &DeviceList) -> bool {
+        self.number > old.number
+            || self
+                .devices
+                .iter()
+                .any(|d| !old.contains(d.device) && !old.removed.contains(&d.device))
     }
 
     pub fn contains(&self, device: DeviceId) -> bool {
@@ -63,21 +73,31 @@ impl DeviceList {
         self.number > 0
             && ids.len() == self.devices.len()
             && ids.len() <= MAX_DEVICES
-            && self.devices.iter().all(|d| d.label.len() <= MAX_LABEL)
+            && self.devices.iter().all(ListedDevice::is_sound)
             && !ids.iter().any(|id| self.removed.contains(id))
     }
 }
 
+impl ListedDevice {
+    pub(crate) fn is_sound(&self) -> bool {
+        self.label.len() <= MAX_LABEL
+    }
+}
+
 impl SignedDeviceList {
-    /// The list, if the person that it names signed it.
-    pub fn open(&self) -> Option<DeviceList> {
+    /// For bytes that hold their own signatures.
+    pub(crate) fn unsigned(bytes: Vec<u8>) -> Self {
+        Self { bytes, sig: Sig::NONE }
+    }
+
+    /// The list, if it is a root and the person that it names signed it.
+    pub(crate) fn open_root(&self) -> Option<DeviceList> {
         let list: DeviceList = postcard::from_bytes(&self.bytes).ok()?;
         let valid = verify(&list.person.0, Purpose::DeviceList, &self.bytes, &self.sig);
         (valid && list.is_sound()).then_some(list)
     }
 
-    /// The signed bytes, for the three-word check.
-    pub fn bytes(&self) -> &[u8] {
+    pub(crate) fn bytes(&self) -> &[u8] {
         &self.bytes
     }
 }

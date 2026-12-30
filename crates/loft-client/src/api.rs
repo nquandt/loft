@@ -17,8 +17,10 @@ pub struct Snapshot {
     /// This device made its person the owner of an attic. Without an owner an attic keeps no
     /// conversations.
     pub owns_attic: bool,
-    /// A new device of this person needs it, next to the words.
+    /// Where a new device that has the 24 words finds this one.
     pub device_link: String,
+    /// Adding a device with a code, on both devices.
+    pub adding: AddState,
     pub online: bool,
     /// The last problem worth telling the person, in plain words.
     pub problem: Option<String>,
@@ -40,6 +42,25 @@ pub enum Stage {
     OpenElsewhere,
     /// loft cannot start. The text says why.
     Failed(String),
+}
+
+/// One device lets another one in. On the new device the stage is `Welcome` meanwhile.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum AddState {
+    #[default]
+    None,
+    /// The other device scans or opens this link. A new one replaces it before it is too old.
+    Code(String),
+    /// This device took a link and tries to reach the other one.
+    Waiting,
+    /// Both devices show these words. `new_device` is the name of the new one, on the device that
+    /// is in already: there the person says yes or no. `sure`: nothing more to do here, the answer
+    /// comes from the other device.
+    Compare { words: [String; 3], new_device: Option<String>, sure: bool },
+    /// The other device is in.
+    Added,
+    /// It did not work. The text says why.
+    Ended(String),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -142,7 +163,22 @@ pub enum Command {
         name: String,
         device_label: String,
     },
-    /// Adds this device to an existing person. `attic_link` is needed if the app does not know the attic.
+    /// Shows a code for adding a device: this one if it has no person yet, else another one.
+    ShowAddCode {
+        device_label: String,
+    },
+    /// A code from the other device. `sure`: the person scanned or pasted it here, and did not just
+    /// open a link that someone sent.
+    UseAddLink {
+        link: String,
+        device_label: String,
+        sure: bool,
+    },
+    /// Whether both devices show the same words.
+    AnswerAdding(bool),
+    /// The person left the page with the code.
+    StopAddCode,
+    /// Adds this device with the 24 words. `attic_link` is any link that leads to an attic or another device.
     AddThisDevice {
         words: String,
         attic_link: Option<String>,

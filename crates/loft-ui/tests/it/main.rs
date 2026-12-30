@@ -7,7 +7,7 @@ use gpui::{
     Modifiers, MouseButton, Pixels, Point, TestAppContext, TouchPhase, VisualTestContext,
     WindowBounds, WindowOptions, px, size,
 };
-use loft_client::{Attic, Content, Delivery, Handle, InviteState, Stage};
+use loft_client::{AddState, Attic, Content, Delivery, Handle, InviteState, Stage};
 use loft_ui::{Call, CallAction, CallPhase, Host, Loft, testing};
 
 type Opened = Rc<RefCell<Option<(Entity<Loft>, AnyWindowHandle)>>>;
@@ -153,6 +153,102 @@ fn a_new_person_invites_a_friend_and_writes(cx: &mut TestAppContext) {
     assert_eq!(sam.message(0, 0).1, Some(Delivery::Delivered));
     sam.sees("message 1");
     assert_eq!(sam.client.snapshot().conversations[0].unread, 0, "read while it is open");
+}
+
+/// A link for adding a device, shown by a new one (`n`) or by one that is in (`o`).
+fn add_link(kind: char) -> String {
+    format!("https://loft.femur.dev/#{kind}={}", "A".repeat(86))
+}
+
+fn adding(person: &Person) -> AddState {
+    person.client.snapshot().adding.clone()
+}
+
+#[gpui::test]
+fn a_new_device_shows_a_code_and_joins(cx: &mut TestAppContext) {
+    let mut sam = Person::new("welcome", PHONE, cx);
+    sam.tap("I already use loft");
+    sam.sees("qr");
+    sam.sees_no("Scan a code instead");
+    assert!(matches!(adding(&sam), AddState::Code(link) if link.contains("#n=")));
+
+    // This device has a camera. The person scans the code of the other one.
+    let scans: Rc<RefCell<u32>> = Rc::default();
+    let count = scans.clone();
+    sam.cx.update(|_, cx| {
+        cx.global_mut::<Host>().scan = Some(Rc::new(move || *count.borrow_mut() += 1));
+    });
+    sam.settle();
+    sam.tap("Scan a code instead");
+    assert_eq!(*scans.borrow(), 1);
+    let loft = sam.loft.clone();
+    let link = add_link('o');
+    sam.cx.update(|window, cx| loft.update(cx, |loft, cx| loft.scanned(&link, window, cx)));
+    sam.settle();
+    sam.sees("title Looking for your other device");
+    sam.wait(600);
+    // They scanned it themselves, so only the other device asks.
+    sam.sees("title Tap Add on your other device");
+    sam.sees_no("Yes, the same words");
+}
+
+#[gpui::test]
+fn an_opened_link_asks_on_the_new_device_too(cx: &mut TestAppContext) {
+    let mut sam = Person::new("welcome", WIDE, cx);
+    sam.open_link(&add_link('o'));
+    sam.wait(600);
+    sam.sees("title Are the words the same?");
+    sam.tap("Yes, the same words");
+    sam.sees("title Tap Add on your other device");
+    sam.wait(1100);
+    assert_eq!(sam.client.snapshot().stage, Stage::Ready);
+    sam.sees("row Kim");
+}
+
+#[gpui::test]
+fn a_pasted_link_adds_a_device_without_a_further_tap(cx: &mut TestAppContext) {
+    let mut kim = Person::new("settings", PHONE, cx);
+    kim.tap("Add another device");
+    kim.sees("qr");
+    let item = ClipboardItem::new_string(format!(" {}\n", add_link('n')));
+    kim.cx.update(|_, cx| cx.write_clipboard(ClipboardKind::Standard, item));
+    kim.tap("Paste a link");
+    kim.wait(600);
+    kim.sees("title Add this device?");
+    assert_eq!(kim.client.snapshot().devices.len(), 2, "not before the yes");
+    kim.tap("Add");
+    kim.sees("title Your device is in");
+    assert_eq!(kim.client.snapshot().devices.len(), 3);
+    kim.tap("Done");
+    kim.sees("Add another device");
+    assert_eq!(adding(&kim), AddState::None);
+}
+
+#[gpui::test]
+fn a_no_adds_nothing_and_leaving_the_page_ends_the_code(cx: &mut TestAppContext) {
+    let mut kim = Person::new("home", WIDE, cx);
+    kim.open_link(&add_link('n'));
+    kim.wait(600);
+    kim.tap("The words are different");
+    kim.sees("title That did not work");
+    assert_eq!(kim.client.snapshot().devices.len(), 2);
+    kim.tap("Show a new code");
+    kim.sees("qr");
+    kim.tap("Back");
+    assert_eq!(adding(&kim), AddState::None);
+}
+
+/// The camera of an iPhone opens links in Safari, where loft has no data.
+#[gpui::test]
+fn safari_sends_people_to_the_app(cx: &mut TestAppContext) {
+    let mut sam = Person::new("welcome", PHONE, cx);
+    sam.cx.update(|_, cx| cx.global_mut::<Host>().home_screen_first = true);
+    sam.open_link(&add_link('n'));
+    sam.sees("title Go on in the loft app");
+    sam.sees("Copy the link");
+    assert_eq!(adding(&sam), AddState::None, "the code is not used up");
+    sam.tap("Stay in the browser");
+    assert!(matches!(adding(&sam), AddState::Ended(_)), "it needs a device that is in");
 }
 
 #[gpui::test]

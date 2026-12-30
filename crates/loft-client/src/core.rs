@@ -1,6 +1,8 @@
 //! The client as plain logic. It never waits, reads a clock or touches a disk or a network: the
 //! caller passes everything in and carries out the `Effects`.
 
+mod adding;
+
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
@@ -55,6 +57,8 @@ pub(crate) struct PeerState {
     told: Hints,
     told_attics: Vec<ConnectionKey>,
     route: Option<Route>,
+    /// This device said who it is.
+    introduced: bool,
 }
 
 pub struct Core {
@@ -64,6 +68,7 @@ pub struct Core {
     device: SecretKey,
     seal: SealSecret,
     me: Option<Me>,
+    adds: adding::Adds,
     adding: Option<Adding>,
     adding_since: Option<u64>,
     name: String,
@@ -111,7 +116,7 @@ const MAX_BLOBS: usize = 64;
 const NOT_SET_UP: &str =
     "loft is still setting up this device, so this did not work yet. Please try again in a moment.";
 const NO_DEVICE_LINK: &str =
-    "Please paste the link from your other device. It is there under Settings, Add another device.";
+    "Please paste the link of your attic. The words alone do not say where your messages are.";
 
 fn random<const N: usize>() -> [u8; N] {
     let mut out = [0; N];
@@ -137,6 +142,7 @@ impl Core {
             seal: keys.seal(),
             keys,
             me: read(rows::ME).and_then(|v| rows::decode(&v)),
+            adds: adding::Adds::load(&map),
             adding: read(rows::ADDING).and_then(|v| rows::decode(&v)),
             adding_since: None,
             name: String::new(),
@@ -250,7 +256,7 @@ impl Core {
         {
             let asked = self.asked.values().map(|row| ConnectionKey(row.invite.link.at));
             let known = self.attics.known.iter().chain(self.hints.values()).chain(&self.visited);
-            known.copied().chain(asked).chain(self.helper)
+            known.copied().chain(asked).chain(self.helper).chain(self.adds.wanted())
         }
         .filter(|key| *key != mine)
         .collect()
@@ -287,6 +293,12 @@ impl Core {
             Command::AddThisDevice { words, attic_link, device_label } => {
                 self.add_this_device(&words, attic_link.as_deref(), device_label);
             }
+            Command::ShowAddCode { device_label } => self.show_add_code(device_label),
+            Command::UseAddLink { link, device_label, sure } => {
+                self.use_add_link(&link, device_label, sure);
+            }
+            Command::AnswerAdding(yes) => self.answer_adding(yes),
+            Command::StopAddCode => self.stop_add_code(),
             Command::WordsSaved => {
                 if let Some(me) = &mut self.me {
                     me.words = None;
@@ -348,19 +360,15 @@ impl Core {
         let recovery = SealSecret::from_seed(words.recovery_secret()).public();
         let Some(list) = first_list(&words, recovery, self.listed_device(label)) else { return };
         let person = words.approval_key().person();
-        self.me = Some(Me {
+        self.stop_add_code();
+        self.enter(Me {
             person,
             list: list.clone(),
             list_box: words.mailbox(),
             words: Some(entropy),
             recovery: None,
         });
-        self.save_me();
-        self.adding = None;
-        self.out.deletes.push(rows::ADDING.into());
-
         let own = RoomId::own(person);
-        self.rooms.insert(own, Room::new(own, person, None));
         self.start_room(own, Create { random: random(), members: vec![list] });
         self.name = short(name, 40, 100);
         self.tell_own(&Own::Name(self.name.clone()));
@@ -368,6 +376,17 @@ impl Core {
             self.tell_own(&Own::Attic(attic));
         }
         self.greet_all();
+    }
+
+    /// This device belongs to a person now.
+    fn enter(&mut self, me: Me) {
+        let own = RoomId::own(me.person);
+        self.rooms.insert(own, Room::new(own, me.person, None));
+        self.me = Some(me);
+        self.save_me();
+        self.adding = None;
+        self.adding_since = None;
+        self.out.deletes.push(rows::ADDING.into());
     }
 
     /// Writes the first two entries: who belongs to the room, and its key.
@@ -408,6 +427,7 @@ impl Core {
             return;
         }
         self.problem = None;
+        self.stop_add_code();
         let adding =
             Adding { words: Words::parse(words).map(|w| w.entropy()).unwrap_or_default(), label };
         self.put(rows::ADDING, &adding);
@@ -421,9 +441,11 @@ impl Core {
         let Some(adding) = &self.adding else { return };
         let words = Words::new(adding.words);
         let (person, mailbox) = (words.approval_key().person(), words.mailbox());
-        let Some((mut current, _)) = newest_list(&mailbox, list_blobs, person) else { return };
-        // Two devices may have been added at the same moment, each without the other.
-        for (list, _) in lists(&mailbox, list_blobs, person) {
+        let newest = newest_list(&mailbox, list_blobs, person).and_then(|list| list.open());
+        let Some(mut current) = newest else { return };
+        // Two devices may have been added at the same moment, each without the other. What the words
+        // did not sign themselves has been checked against `removed` already.
+        for list in lists(&mailbox, list_blobs, person).filter_map(|list| list.root()?.open()) {
             for device in list.devices {
                 if !current.contains(device.device) && !current.removed.contains(&device.device) {
                     current.devices.push(device);
@@ -435,23 +457,19 @@ impl Core {
             self.stop_adding("This device could not be added. You may have too many devices.");
             return;
         };
-        self.me = Some(Me {
+        self.enter(Me {
             person,
             list,
             list_box: mailbox,
             words: None,
             recovery: Some(words.recovery_secret()),
         });
-        self.save_me();
-        self.adding = None;
-        self.adding_since = None;
-        self.out.deletes.push(rows::ADDING.into());
-        let own = RoomId::own(person);
-        self.rooms.insert(own, Room::new(own, person, None));
         // From here on this is one of the person's devices, and no longer a guest anywhere.
         self.visited.clear();
         if self.helper.take() != Some(host) {
             self.learn_attic(host);
+        } else if let Some((device, _)) = self.peers.iter().find(|(_, peer)| peer.key == host) {
+            self.hints.insert(*device, host);
         }
         self.greet_all();
     }
@@ -471,7 +489,7 @@ impl Core {
         }
         let link =
             InviteLink { from: me.person, at: self.keys.connection().public().0, secret: random() };
-        let card = Card { name: self.name.clone(), devices: me.list.clone() };
+        let card = self.card(me);
         let url = Link::Invite(link.clone()).to_url(&self.config.site);
         let id = link.secret;
         let row = InvitedRow { invite: Invited::new(link, card, random(), self.now), finish: None };
@@ -479,6 +497,10 @@ impl Core {
         self.invited.insert(id, row);
         self.invite_states.insert(id, InviteState::Link(url));
         self.poll();
+    }
+
+    fn card(&self, me: &Me) -> Card {
+        Card { name: self.name.clone(), devices: me.list.for_device(self.device.device()) }
     }
 
     fn cancel_invite(&mut self, id: [u8; 32]) {
@@ -518,6 +540,8 @@ impl Core {
                         .into(),
                 );
             }
+            // The interface sends these another way, because it knows the name of the device.
+            Link::Add(_) => {}
             Link::Invite(link) if link.from == me.person => {
                 self.problem =
                     Some("This is your own invite link. Send it to the other person.".into());
@@ -526,7 +550,7 @@ impl Core {
                 if self.asked.contains_key(&link.secret) {
                     return;
                 }
-                let card = Card { name: self.name.clone(), devices: me.list.clone() };
+                let card = self.card(me);
                 let id = link.secret;
                 let row = AskedRow { invite: Asked::new(link, card, random(), self.now) };
                 self.put(rows::key(rows::ASKED, &id), &row);
@@ -547,6 +571,7 @@ impl Core {
                 self.helper = Some(ConnectionKey(link.at));
                 self.visited.extend(link.attics.iter().copied().map(ConnectionKey));
             }
+            Link::Add(link) => self.helper = Some(ConnectionKey(link.at)),
         }
     }
 
@@ -573,8 +598,10 @@ impl Core {
             return;
         }
         let (Some(me), Some(theirs)) = (&self.me, other.devices.open()) else { return };
-        let create =
-            Create { random: random(), members: vec![me.list.clone(), other.devices.clone()] };
+        let create = Create {
+            random: random(),
+            members: vec![self.card(me).devices, other.devices.clone()],
+        };
         let (Some(room), person) = (create.room(), me.person) else { return };
         self.rooms.insert(room, Room::new(room, person, Some(theirs.person)));
         self.learn_card_name(theirs.person, other.name);
@@ -675,7 +702,10 @@ impl Core {
     fn upkeep(&mut self) {
         self.apply_own();
         self.learn_own_list();
-        if let Some(me) = self.me.take() {
+        self.introduce_to_new_friends();
+        if let Some(me) = self.me.take()
+            && let Some(mine) = me.list.open()
+        {
             let ids: Vec<_> = self.rooms.keys().copied().collect();
             for id in ids {
                 // Each round fixes one thing. The limit only guards against a mistake here.
@@ -683,7 +713,7 @@ impl Core {
                     let body = self
                         .rooms
                         .get_mut(&id)
-                        .and_then(|r| r.upkeep(&me, &self.device, &self.name, random()));
+                        .and_then(|r| r.upkeep(&me, &mine, &self.device, &self.name, random()));
                     let Some(body) = body else { break };
                     self.write(id, body);
                 }
@@ -746,17 +776,22 @@ impl Core {
 
     /// Another device of this person may have written a newer device list into a room.
     fn learn_own_list(&mut self) {
-        let Some(me) = &mut self.me else { return };
-        let Some(mut mine) = me.list.open() else { return };
-        let this = self.device.device();
-        let mut changed = false;
-        for (list, signed) in self.rooms.values().filter_map(|room| room.members.list(me.person)) {
-            // A list without this device would shut it out.
-            if list.follows(&mine) && list.contains(this) {
-                (mine, me.list, changed) = (list.clone(), signed.clone(), true);
-            }
+        let Some(me) = &self.me else { return };
+        let Some(mine) = me.list.open() else { return };
+        let lists = self.rooms.values().filter_map(|room| room.members.list(me.person));
+        let new: Vec<_> =
+            lists.filter(|(list, _)| list.adds_to(&mine)).map(|(_, s)| s.clone()).collect();
+        for list in new {
+            self.learn_list(&list);
         }
-        if changed {
+    }
+
+    fn learn_list(&mut self, other: &SignedDeviceList) {
+        let Some(me) = &mut self.me else { return };
+        let list = me.list.join(other);
+        // A list without this device would shut it out.
+        if list != me.list && list.open().is_some_and(|list| list.contains(self.device.device())) {
+            me.list = list;
             self.save_me();
         }
     }
@@ -836,9 +871,11 @@ impl Core {
             told: Hints::new(),
             told_attics: Vec::new(),
             route: None,
+            introduced: false,
         };
         self.peers.insert(peer.device, state);
         self.greet(peer.device);
+        self.add_connected(peer.device, peer.connection_key);
         self.upkeep();
     }
 
@@ -895,13 +932,8 @@ impl Core {
     }
 
     fn greet(&mut self, device: DeviceId) {
-        let known = self.is_attic(device);
-        let stranger = !known && self.mail_hosts().contains(&device);
-        if let Some(me) = self.me.as_ref().filter(|_| !stranger) {
-            let devices = me.list.clone();
-            self.send(device, Wire::Introduce { devices });
-        }
-        if known {
+        self.introduce(device);
+        if self.is_attic(device) {
             self.claim();
             if let Some(push) = self.push.clone() {
                 self.send(device, Wire::PushSubscription(Some(push)));
@@ -913,6 +945,34 @@ impl Core {
         }
         self.poll();
         self.send_have(device);
+    }
+
+    /// Shows the person's devices to friends, to the person's other devices and to attics. Anyone
+    /// else who found the address of this device learns nothing: not who holds an invite, and not
+    /// who saw the code for a new device.
+    fn introduce(&mut self, device: DeviceId) -> bool {
+        let known = self.peers.get(&device).is_some_and(|peer| {
+            self.attics.known.contains(&peer.key) || self.hints.values().any(|key| *key == peer.key)
+        });
+        if !known && !self.is_near(device) {
+            return false;
+        }
+        let (Some(me), Some(peer)) = (&self.me, self.peers.get_mut(&device)) else { return false };
+        peer.introduced = true;
+        let devices = me.list.for_device(self.device.device());
+        self.send(device, Wire::Introduce { devices });
+        true
+    }
+
+    /// Someone who connected as a stranger can turn out to be a friend.
+    fn introduce_to_new_friends(&mut self) {
+        let strangers: Vec<_> =
+            self.peers.iter().filter(|(_, peer)| !peer.introduced).map(|(d, _)| *d).collect();
+        for device in strangers {
+            if self.introduce(device) {
+                self.send_have(device);
+            }
+        }
     }
 
     fn claim(&mut self) {
@@ -1060,6 +1120,7 @@ impl Core {
                 self.send(from, Wire::MailboxAppended { address, stored });
             }
             Wire::MailboxRead { address, from: start } => self.show_mailbox(from, address, start),
+            Wire::AddDevice(step) => self.add_message(from, &step),
             Wire::Call { call, signal } => return self.called(from, call, signal),
             // Only an attic answers these.
             Wire::Claim { .. } | Wire::PushSubscription(_) => {}
@@ -1074,13 +1135,9 @@ impl Core {
         if let Some(peer) = self.peers.get_mut(&from) {
             peer.person = Some(list.person);
         }
-        let Some(me) = &mut self.me else { return };
-        if list.person == me.person
-            && list.contains(self.device.device())
-            && me.list.open().is_some_and(|mine| list.follows(&mine))
-        {
-            me.list = signed.clone();
-            self.save_me();
+        let Some(me) = &self.me else { return };
+        if list.person == me.person {
+            self.learn_list(signed);
         }
         self.dirty
             .extend(self.rooms.values().filter(|r| r.with == Some(list.person)).map(Room::id));
@@ -1157,12 +1214,13 @@ impl Core {
         self.now = now_ms;
         if self.adding_since.is_some_and(|since| now_ms.saturating_sub(since) > ADD_LIMIT_MS) {
             let why = if self.mail_hosts().is_empty() {
-                "loft could not reach your other device. Please keep loft open there, then try again."
+                "loft could not reach your attic. Please check that it runs, then try again."
             } else {
                 "These words do not fit this link. Please check both."
             };
             self.stop_adding(why);
         }
+        self.tick_adding();
         self.end_old_invites();
         if now_ms.saturating_sub(self.last_poll) >= POLL_MS {
             self.poll();
@@ -1270,7 +1328,10 @@ impl Core {
     /// What stands at an address here. `None`: there is no such mailbox.
     fn mailbox(&self, address: MailboxAddress) -> Option<Vec<Vec<u8>>> {
         if let Some(me) = self.me.as_ref().filter(|me| me.list_box.address() == address.0) {
-            return Some(me.list_box.seal(&rows::encode(&me.list)).into_iter().collect());
+            // Versions of loft before the additions can read only the root.
+            let root = me.list.root().filter(|root| *root != me.list);
+            let lists = root.iter().chain([&me.list]);
+            return Some(lists.filter_map(|l| me.list_box.seal(&rows::encode(l))).collect());
         }
         let (id, row) =
             self.invited.iter().find(|(_, r)| r.invite.link.mailbox().address() == address.0)?;
@@ -1316,9 +1377,9 @@ impl Core {
     /// The person's list, if the attic does not have the newest one.
     fn unposted_list(&self, address: MailboxAddress, blobs: &[Vec<u8>]) -> Option<Vec<u8>> {
         let me = self.me.as_ref().filter(|me| me.list_box.address() == address.0)?;
-        let mine = me.list.open()?;
-        let there = newest_list(&me.list_box, blobs, me.person).map_or(0, |(list, _)| list.number);
-        (there < mine.number).then(|| me.list_box.seal(&rows::encode(&me.list)))?
+        let news = newest_list(&me.list_box, blobs, me.person)
+            .is_none_or(|there| there.join(&me.list) != there);
+        news.then(|| me.list_box.seal(&rows::encode(&me.list)))?
     }
 
     fn step_invited(&mut self, id: [u8; 32], blobs: &[Vec<u8>]) {
@@ -1470,6 +1531,7 @@ impl Core {
                 attics: self.attics.known.iter().take(9).map(|attic| attic.0).collect(),
             })
             .to_url(&self.config.site),
+            adding: self.adds.state(),
             online: !self.peers.is_empty(),
             problem: self.problem.clone(),
         }
@@ -1542,23 +1604,19 @@ impl Core {
     }
 }
 
-/// The newest valid list of `person` in a mailbox.
-fn newest_list(
-    mailbox: &Mailbox,
-    blobs: &[Vec<u8>],
-    person: PersonId,
-) -> Option<(loft_data::DeviceList, SignedDeviceList)> {
-    lists(mailbox, blobs, person).max_by_key(|(list, _)| list.number)
+/// What the valid lists of `person` in a mailbox say together.
+fn newest_list(mailbox: &Mailbox, blobs: &[Vec<u8>], person: PersonId) -> Option<SignedDeviceList> {
+    lists(mailbox, blobs, person).reduce(|all, list| all.join(&list))
 }
 
 fn lists(
     mailbox: &Mailbox,
     blobs: &[Vec<u8>],
     person: PersonId,
-) -> impl Iterator<Item = (loft_data::DeviceList, SignedDeviceList)> {
+) -> impl Iterator<Item = SignedDeviceList> {
     blobs.iter().filter_map(move |blob| {
         let signed: SignedDeviceList = rows::decode(&mailbox.open(blob)?)?;
-        Some((signed.open().filter(|list| list.person == person)?, signed))
+        signed.open().is_some_and(|list| list.person == person).then_some(signed)
     })
 }
 

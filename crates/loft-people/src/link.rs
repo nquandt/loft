@@ -4,7 +4,7 @@ use data_encoding::BASE64URL_NOPAD;
 use loft_data::PersonId;
 use serde::{Deserialize, Serialize};
 
-use crate::Mailbox;
+use crate::{AddLink, Mailbox, Shows};
 
 /// A link that someone opened or pasted. The secret part stands after `#`, so browsers do not
 /// send it to the web server.
@@ -13,6 +13,7 @@ pub enum Link {
     Invite(InviteLink),
     Attic(AtticLink),
     Device(DeviceLink),
+    Add(AddLink),
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -25,8 +26,8 @@ pub struct InviteLink {
     pub secret: [u8; 32],
 }
 
-/// Where a new device finds the others of the same person. It proves nothing: the new device
-/// still needs the 24 words.
+/// Where a new device with the 24 words finds the others of the same person. It proves nothing.
+/// Without the words a new device uses an `AddLink`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DeviceLink {
     pub at: [u8; 32],
@@ -57,6 +58,11 @@ impl Link {
             ("a", [attic, secret]) => {
                 Some(Self::Attic(AtticLink { attic: *attic, secret: *secret }))
             }
+            // Named after the device that shows it.
+            ("n" | "o", [at, secret]) => {
+                let shows = if kind == "n" { Shows::New } else { Shows::Old };
+                Some(Self::Add(AddLink { shows, at: *at, secret: *secret }))
+            }
             _ => None,
         }
     }
@@ -67,6 +73,9 @@ impl Link {
             Self::Invite(l) => ('i', [l.from.0, l.at, l.secret].concat()),
             Self::Device(l) => ('d', [[l.at].as_slice(), &l.attics].concat().concat()),
             Self::Attic(l) => ('a', [l.attic, l.secret].concat()),
+            Self::Add(l) => {
+                (if l.shows == Shows::New { 'n' } else { 'o' }, [l.at, l.secret].concat())
+            }
         };
         format!("{site}/#{kind}={}", BASE64URL_NOPAD.encode(&bytes))
     }
@@ -100,7 +109,9 @@ mod tests {
             Link::Invite(InviteLink { from: PersonId([1; 32]), at: [4; 32], secret: [3; 32] });
         let device = |attics| Link::Device(DeviceLink { at: [4; 32], attics });
         let attic = Link::Attic(AtticLink { attic: [2; 32], secret: [3; 32] });
-        for link in [invite, attic, device(vec![]), device(vec![[2; 32]])] {
+        let add = |shows| Link::Add(AddLink { shows, at: [4; 32], secret: [3; 32] });
+        let adds = [add(Shows::New), add(Shows::Old)];
+        for link in [invite, attic, device(vec![]), device(vec![[2; 32]])].into_iter().chain(adds) {
             let url = link.to_url("https://example.com");
             assert_eq!(Link::parse(&format!(" {url}\n")), Some(link));
             assert_eq!(Link::parse(&url[..url.len() - 2]), None);

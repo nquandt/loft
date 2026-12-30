@@ -6,7 +6,7 @@ use loft_data::{
 
 /// Who belongs to a room, read from its entries. Feed it each entry in the order of the log.
 ///
-/// Only additions of devices exist so far. The result does not depend on the order in which
+/// Only additions of devices exist so far: a removed device can still write in a room. The result does not depend on the order in which
 /// unrelated entries arrive, because the devices of all valid lists count.
 #[derive(Clone, Debug, Default)]
 pub struct Members {
@@ -46,25 +46,29 @@ impl Members {
         }
         match control {
             Some(Control::Create(_)) => false,
-            Some(Control::Devices(signed)) => {
+            Some(Control::Devices(signed) | Control::Added(signed)) => {
                 let Some(list) = signed.open() else { return false };
                 let author_ok =
                     list.contains(header.device) || self.person_of(header.device).is_some();
-                author_ok && self.learn(list, signed)
+                author_ok && self.learn(list, &signed)
             }
             _ => self.person_of(header.device).is_some(),
         }
     }
 
     /// `false` if the person is not a member or the list does not fit.
-    fn learn(&mut self, list: DeviceList, signed: SignedDeviceList) -> bool {
+    fn learn(&mut self, list: DeviceList, signed: &SignedDeviceList) -> bool {
         let Some(member) = self.people.get_mut(&list.person) else { return false };
         if list.recovery != member.newest.recovery {
             return false;
         }
-        member.devices.extend(list.devices.iter().map(|d| (d.device, d.seal_key)));
-        if list.number > member.newest.number {
-            (member.newest, member.signed) = (list, signed);
+        for new in &list.devices {
+            // A later certificate must not put another key under a device that is here.
+            member.devices.entry(new.device).or_insert(new.seal_key);
+        }
+        if list.adds_to(&member.newest) {
+            member.signed = member.signed.join(signed);
+            member.newest = member.signed.open().unwrap_or(list);
         }
         true
     }
@@ -200,6 +204,29 @@ mod tests {
         assert!(members.allow(&control(3, room, 0, Control::Devices(list(102, 2, &[2, 3])))));
         assert!(members.allow(&entry(3, room, 1, text())));
         assert_eq!(members.person_of(key(3).device()), Some(key(102).person()));
+    }
+
+    fn listed(n: u8) -> ListedDevice {
+        ListedDevice { device: key(n).device(), seal_key: SealKey([n; 32]), label: String::new() }
+    }
+
+    #[test]
+    fn devices_may_add_devices() {
+        let (room, mut members) = talk();
+        let base = list(102, 1, &[2]);
+        let three = base.add(listed(3), &key(2)).unwrap();
+        let four = base.add(listed(4), &key(2)).unwrap();
+        // The old device can say it, and the new one too.
+        assert!(members.allow(&control(2, room, 0, Control::Added(three))));
+        assert!(!members.allow(&entry(4, room, 0, text())));
+        assert!(members.allow(&control(4, room, 0, Control::Added(four))));
+        assert!(members.allow(&entry(3, room, 0, text())));
+        let (newest, _) = members.list(key(102).person()).unwrap();
+        assert_eq!(newest.devices.len(), 3);
+        // Someone from outside cannot add themselves, or a device of a person who is not here.
+        let foreign = list(103, 1, &[5]).add(listed(6), &key(5)).unwrap();
+        assert!(!members.allow(&control(6, room, 0, Control::Added(foreign))));
+        assert_eq!(base.add(listed(6), &key(6)), None);
     }
 
     #[test]
