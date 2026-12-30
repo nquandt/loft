@@ -257,7 +257,10 @@ impl Net {
             .datagram_receive_buffer_size(Some(1024))
             .build();
         let (builder, relays) = match relays {
-            Relays::Public => (Endpoint::builder(presets::N0), Vec::new()),
+            Relays::Public => {
+                let mode = RelayMode::custom(public_relays());
+                (Endpoint::builder(presets::N0).relay_mode(mode), Vec::new())
+            }
             Relays::None => (Endpoint::builder(presets::Minimal), Vec::new()),
             Relays::Custom(urls) => {
                 let urls = urls
@@ -555,5 +558,28 @@ impl Inner {
             state.end(current, Reason::ClosedHere);
         }
         state.events = None;
+    }
+}
+
+/// The public relays of iroh, without the dot at the end of their host names. Safari refuses
+/// their certificates with it. Every program must use the same form, because devices dial the
+/// address that others publish.
+fn public_relays() -> Vec<RelayUrl> {
+    let relays: Vec<RelayUrl> = iroh::defaults::prod::default_relay_map().urls();
+    relays
+        .into_iter()
+        .filter_map(|relay| relay.as_str().replacen("./", "/", 1).parse().ok())
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn public_relays_have_no_final_dot() {
+        let relays = super::public_relays();
+        assert!(!relays.is_empty());
+        for relay in relays {
+            assert!(relay.host_str().is_some_and(|host| !host.ends_with('.')), "{relay}");
+        }
     }
 }
