@@ -108,8 +108,20 @@ let shown = '', safe = false;
 
 // Voice calls. The app passes on the signals and draws the buttons.
 let calling = { phase: 'idle' };
+// Why a call was not direct: the kinds of path that each side offered, without the addresses.
+// host: its own network, srflx: seen from the internet. An x means that it cannot be known.
+let paths = null;
+function note(side, { kind, candidate }) {
+  if (kind === 'ring') paths = { mine: new Set(), theirs: new Set(), used: new Set() };
+  const [, , protocol, , address, , , type] = candidate?.candidate?.split(' ') ?? [];
+  if (type) paths?.[side].add(`${type}${address.endsWith('.local') ? 'x' : address.includes(':') ? 6 : 4}${protocol.toLowerCase() === 'tcp' ? 't' : ''}`);
+}
+const pathReport = () => paths && Object.entries(paths).map(([name, kinds]) => `${name} ${[...kinds].join(' ') || 'none'}`).join(', ');
 const call = createCall({
-  send: (message) => loft.sendCall?.(message),
+  send(message) {
+    note('mine', message);
+    loft.sendCall?.(message);
+  },
   sendFrame: (bytes) => loft.sendVoice?.(bytes),
   // It tells a device its public address, and sees nothing of the call.
   iceServers: [{ urls: 'stun:stun.cloudflare.com:3478' }],
@@ -117,6 +129,7 @@ const call = createCall({
   microphone: local ? globalThis.testMicrophone : undefined,
   onState(state) {
     calling = state;
+    if (state.path) paths?.used.add(state.path);
     ringing(state.phase === 'ringing');
     // Later, because a tap in the app may be the cause, and the app is busy with it.
     queueMicrotask(() => loft.callState?.(state.phase === 'idle' && !state.reason ? null : state));
@@ -125,6 +138,7 @@ const call = createCall({
 });
 if (local) {
   globalThis.testCall = call;
+  globalThis.testPaths = pathReport;
   Object.defineProperty(globalThis, 'testCallState', { get: () => calling });
 }
 
@@ -184,7 +198,8 @@ globalThis.loft = {
     const { paddingTop, paddingBottom } = getComputedStyle(probe);
     const canvas = document.querySelector('canvas')?.getBoundingClientRect().height;
     probe.remove();
-    return [screen.height, innerHeight, document.documentElement.clientHeight, canvas, parseInt(paddingTop), parseInt(paddingBottom)].join(' ');
+    return [screen.height, innerHeight, document.documentElement.clientHeight, canvas, parseInt(paddingTop), parseInt(paddingBottom)].join(' ')
+      + (paths ? `. Last call: ${pathReport()}` : '');
   },
   notifications: notifications(),
   // Runs inside a tap: browsers ask for permission only then.
@@ -208,6 +223,7 @@ globalThis.loft = {
   mute(text) { call.mute(text === 'yes'); },
   callEvent(message) {
     if (message.kind === 'ring') announce(message.name);
+    note('theirs', message);
     call.signal(message);
   },
   hearVoice(bytes) { call.frame(bytes); },
