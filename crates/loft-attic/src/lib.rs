@@ -318,7 +318,13 @@ impl Attic {
             | Wire::Receipts { .. }
             | Wire::SharePeers { .. }
             | Wire::ShareAttics { .. }
-            | Wire::Call { .. } => {}
+            | Wire::Call { .. }
+            | Wire::FileOffer { .. }
+            | Wire::FileHave { .. }
+            | Wire::FileWant { .. }
+            | Wire::FileChunk { .. }
+            | Wire::FileMissing { .. }
+            | Wire::FileForget { .. } => {}
         }
     }
 

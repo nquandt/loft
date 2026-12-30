@@ -3,12 +3,16 @@
 mod app;
 mod assets;
 mod conversation;
+mod file_views;
+mod files;
 mod parts;
+mod pictures;
 #[cfg(feature = "testing")]
 pub mod testing;
 mod text;
 mod text_box;
 mod theme;
+mod viewer;
 mod views;
 
 use std::rc::Rc;
@@ -20,6 +24,7 @@ use loft_client::{ConversationId, Handle, Route};
 
 pub use app::Loft;
 pub use assets::Assets;
+pub use files::{Chosen, Files, Held, Saved};
 
 pub type TurnOn = Rc<dyn Fn(&mut App)>;
 pub type Share = Rc<dyn Fn(&str)>;
@@ -53,6 +58,8 @@ pub struct Host {
     pub call: Option<Call>,
     /// Opens the system's share sheet with a link.
     pub share: Option<Share>,
+    /// Picks, shows and saves files.
+    pub files: Option<Rc<dyn Files>>,
 }
 
 impl Global for Host {}
@@ -74,6 +81,7 @@ impl Default for Host {
             calls: None,
             call: None,
             share: None,
+            files: None,
         }
     }
 }

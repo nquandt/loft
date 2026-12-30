@@ -11,16 +11,21 @@ use std::{
 
 use gpui::{
     Anchor, AnyElement, App, Bounds, ClickEvent, Context, CursorStyle, DispatchPhase, Div, Element,
-    ElementId, Entity, EventEmitter, FocusHandle, FollowMode, FontWeight, GlobalElementId,
-    HighlightStyle, InspectorElementId, LayoutId, ListAlignment, ListState, LongPressEvent,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Role, Stateful,
-    StyledText, Subscription, Task, TextLayout, TouchPhase, Window, anchored, canvas, deferred,
-    div, list, point, prelude::*, px,
+    ElementId, Entity, EventEmitter, ExternalPaths, FocusHandle, FollowMode, FontWeight,
+    GlobalElementId, HighlightStyle, InspectorElementId, LayoutId, ListAlignment, ListState,
+    LongPressEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Role,
+    Stateful, StyledText, Subscription, Task, TextLayout, TouchPhase, Window, anchored, canvas,
+    deferred, div, list, point, prelude::*, px,
 };
-use loft_client::{Command, Content, Conversation, Delivery, Handle, Message, MessageId, Route};
+use loft_client::{
+    Command, Content, Conversation, Delivery, File, FileState, Handle, Message, MessageId, Route,
+};
 
 use crate::{
-    CallAction, Host, parts,
+    CallAction, Host,
+    file_views::FileBox,
+    files::is_image,
+    parts,
     text::{clock, day, highlights, links, right_to_left, word_at},
     text_box::{self, BoxEvent, TextBox, Typing},
     theme::Theme,
@@ -35,6 +40,9 @@ type Place = (usize, usize);
 
 /// The message texts on screen, for finding the text under a pointer.
 type Rows = Rc<RefCell<Vec<(usize, TextLayout)>>>;
+
+/// Where messages with a file are.
+type Boxes = Rc<RefCell<Vec<(usize, Bounds<Pixels>)>>>;
 
 /// How a message is drawn because of its neighbours.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -52,11 +60,16 @@ enum Menu {
     Delete(MessageId),
 }
 
-pub struct Back;
+/// What the window has to do for a conversation.
+pub enum Event {
+    Back,
+    /// Shows a photo on the whole screen.
+    View(MessageId, Arc<File>),
+}
 
 pub struct ConversationView {
-    handle: Handle,
-    conversation: Arc<Conversation>,
+    pub(crate) handle: Handle,
+    pub(crate) conversation: Arc<Conversation>,
     dress: Vec<Dress>,
     /// Runs for a moment after a new message of mine. Its state changes fast then, and only
     /// "Delivered" is worth showing.
@@ -64,6 +77,11 @@ pub struct ConversationView {
     list: ListState,
     composer: Entity<TextBox>,
     rows: Rows,
+    pub(crate) files: FileBox,
+    /// The files on screen, for finding the one under a finger.
+    pub(crate) boxes: Boxes,
+    /// The file that a finger is held on.
+    held: Option<usize>,
     /// Anchor and head of the selected message text.
     selection: Option<(Place, Place)>,
     selecting: bool,
@@ -73,7 +91,7 @@ pub struct ConversationView {
     _composer: Subscription,
 }
 
-impl EventEmitter<Back> for ConversationView {}
+impl EventEmitter<Event> for ConversationView {}
 
 impl ConversationView {
     pub fn new(
@@ -109,6 +127,9 @@ impl ConversationView {
             list,
             composer,
             rows: Rows::default(),
+            files: FileBox::default(),
+            boxes: Rc::default(),
+            held: None,
             selection: None,
             selecting: false,
             menu: None,
@@ -176,18 +197,22 @@ impl ConversationView {
     }
 
     pub(crate) fn has_draft(&self, cx: &App) -> bool {
-        !self.composer.read(cx).is_blank()
+        !self.composer.read(cx).is_blank() || self.has_files()
     }
 
     fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.composer.read(cx).is_blank() {
+        let blank = self.composer.read(cx).is_blank();
+        if blank && !self.has_chosen_files() {
             return;
         }
-        let text = self.composer.update(cx, |b, cx| b.take(window, cx));
-        self.handle.send(Command::Send {
-            conversation: self.conversation.id,
-            text: text.trim().to_string(),
-        });
+        if !blank {
+            let text = self.composer.update(cx, |b, cx| b.take(window, cx));
+            self.handle.send(Command::Send {
+                conversation: self.conversation.id,
+                text: text.trim().to_string(),
+            });
+        }
+        self.send_files(cx);
         self.list.set_follow_mode(FollowMode::Tail);
         self.selection = None;
         cx.notify();
@@ -279,6 +304,17 @@ impl ConversationView {
     fn long_press(&mut self, event: &LongPressEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event.phase {
             TouchPhase::Started => {
+                let boxes = self.boxes.borrow();
+                let file = boxes.iter().find(|(_, bounds)| bounds.contains(&event.start_position));
+                self.held = file.map(|(ix, _)| *ix);
+                drop(boxes);
+                if self.held.is_some() {
+                    self.menu = None;
+                    self.selection = None;
+                    window.capture_long_press(&cx.entity());
+                    window.prevent_default();
+                    return cx.notify();
+                }
                 let Some(((ix, at), _)) = self.place(event.start_position) else { return };
                 let Some(body) = self.body(ix) else { return };
                 let word = word_at(body, at);
@@ -295,6 +331,9 @@ impl ConversationView {
                     self.selection = Some((anchor, head));
                 }
             }
+            TouchPhase::Ended if self.held.is_some() => {
+                self.menu = self.held.take().map(|ix| (Menu::Message(ix), event.position));
+            }
             TouchPhase::Ended if self.selecting => {
                 self.selecting = false;
                 if let Some((anchor, _)) = self.selection {
@@ -302,6 +341,7 @@ impl ConversationView {
                 }
             }
             TouchPhase::Cancelled => {
+                self.held = None;
                 self.selecting = false;
                 self.menu = None;
             }
@@ -322,7 +362,13 @@ impl ConversationView {
         cx.notify();
     }
 
-    fn message(&self, ix: usize, theme: Theme, cx: &mut Context<Self>) -> AnyElement {
+    fn message(
+        &self,
+        ix: usize,
+        theme: Theme,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let (Some(message), Some(dress)) = (self.conversation.messages.get(ix), self.dress.get(ix))
         else {
             return div().into_any_element();
@@ -346,6 +392,7 @@ impl ConversationView {
                     .when(right_to_left(text), |d| d.text_right())
                     .child(Body { ix, text: styled, rows: self.rows.clone() })
             }
+            Content::File(file) => div().child(self.file(ix, message, file, theme, window, cx)),
             other => div().text_color(theme.low).child(shown(other).to_string()),
         };
         let head = dress.head.then(|| {
@@ -391,7 +438,10 @@ impl ConversationView {
                     .child(content)
                     .children(dress.state.map(|state| {
                         // It keeps its place, so nothing jumps when the text appears.
-                        let hidden = self.fresh.is_some() && state != Delivery::Delivered;
+                        // A file says more about its way than its message.
+                        let going = matches!(&message.content, Content::File(f) if f.out.is_some());
+                        let hidden =
+                            going || (self.fresh.is_some() && state != Delivery::Delivered);
                         delivery(state, &self.conversation.name, theme)
                             .when(hidden, |d| d.invisible())
                     })),
@@ -468,7 +518,7 @@ impl ConversationView {
             .when(self.narrow, |d| {
                 d.child(
                     parts::icon_button("back", "Back", theme, cx)
-                        .on_click(cx.listener(|_, _, _, cx| cx.emit(Back))),
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(Event::Back))),
                 )
             })
             // The ring has its place always, so nothing moves when a call begins.
@@ -514,7 +564,9 @@ impl ConversationView {
 
     fn composer_box(&self, theme: Theme, cx: &mut Context<Self>) -> impl IntoElement {
         let touch = cx.global::<Host>().touch;
-        let ready = !self.composer.read(cx).is_blank();
+        let ready = !self.composer.read(cx).is_blank() || self.has_chosen_files();
+        let plus = self.plus(theme, cx);
+        let alone = plus.is_none();
         let send = div()
             .id("send")
             .role(Role::Button)
@@ -549,15 +601,31 @@ impl ConversationView {
                 }
             })
             .child(
-                parts::field(&self.composer, if touch { 10. } else { 5. }, theme)
-                    .debug_selector(|| "composer".into())
+                div()
+                    .w_full()
+                    .bg(theme.up)
+                    .border_1()
+                    .border_color(theme.line)
                     // A phone's screen is round, so one line is a pill there.
-                    .when(touch, |d| d.rounded(px(27.)))
-                    .items_end()
-                    .gap(px(8.))
-                    .p(px(4.))
-                    .pl(px(if touch { 18. } else { 14. }))
-                    .child(send),
+                    .rounded(px(if touch { 27. } else { 10. }))
+                    .children(self.chips(theme, cx))
+                    .child(
+                        div()
+                            .flex()
+                            .items_end()
+                            .p(px(4.))
+                            .children(plus)
+                            .child(
+                                parts::field(&self.composer, if touch { 10. } else { 5. }, theme)
+                                    .debug_selector(|| "composer".into())
+                                    .flex_1()
+                                    .min_w_0()
+                                    .border_0()
+                                    .px(px(8.))
+                                    .when(alone, |d| d.pl(px(if touch { 14. } else { 10. }))),
+                            )
+                            .child(send),
+                    ),
             )
     }
 
@@ -581,6 +649,17 @@ impl ConversationView {
             Menu::Message(ix) => {
                 copy("Copy", self.selected_text(), cx);
                 copy("Copy message", self.body(ix).map(String::from), cx);
+                if let Some(message) = self.conversation.messages.get(ix)
+                    && let Content::File(file) = &message.content
+                    && file.state == FileState::Here
+                {
+                    let (id, file) = (message.id, file.clone());
+                    let save = parts::menu_item("Save", theme);
+                    items.push(save.on_click(cx.listener(move |this, _, _, cx| {
+                        this.menu = None;
+                        this.save_file(id, &file, cx);
+                    })));
+                }
                 if let Some(message) = self.conversation.messages.get(ix)
                     && message.mine
                     && message.content != Content::Deleted
@@ -626,14 +705,15 @@ impl Render for ConversationView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::new(window, cx);
         self.rows.borrow_mut().clear();
+        self.boxes.borrow_mut().clear();
         let at_end = self.list.is_following_tail();
         if self.conversation.unread > 0 && window.is_window_active() && at_end {
             self.handle.send(Command::MarkRead(self.conversation.id));
         }
 
         let view = cx.entity();
-        let messages = list(self.list.clone(), move |ix, _, cx| {
-            view.update(cx, |this, cx| this.message(ix, theme, cx))
+        let messages = list(self.list.clone(), move |ix, window, cx| {
+            view.update(cx, |this, cx| this.message(ix, theme, window, cx))
         })
         .size_full();
         // These must see events outside the list too.
@@ -703,6 +783,11 @@ impl Render for ConversationView {
             .size_full()
             .flex()
             .flex_col()
+            .on_drop(cx.listener(|_, paths: &ExternalPaths, _, cx| {
+                if let Some(files) = cx.global::<Host>().files.clone() {
+                    files.dropped(paths.paths(), cx);
+                }
+            }))
             .on_action(cx.listener(|this, _: &text_box::Copy, _, cx| {
                 if let Some(text) = this.selected_text() {
                     this.copy(text, cx);
@@ -741,6 +826,8 @@ fn body(message: &Message) -> Option<&str> {
 pub fn shown(content: &Content) -> &str {
     match content {
         Content::Text(text) => text,
+        Content::File(file) if is_image(file) => "Photo",
+        Content::File(file) => &file.name,
         Content::Deleted => "Message deleted",
         Content::Locked => "Still locked. Its key has not arrived yet.",
         Content::Unknown => "This message needs a newer version of loft.",

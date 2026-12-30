@@ -20,6 +20,14 @@ pub fn next_clock(highest_seen: Option<u64>) -> Option<u64> {
     highest_seen.map_or(Some(0), |clock| clock.checked_add(1))
 }
 
+/// The public relays are a gift of others, so only small files may use one.
+pub const MAX_RELAYED: u64 = 5 * 1024 * 1024;
+
+/// May a file of this size go over a path? Both sides ask, for each chunk.
+pub fn may_travel(size: u64, direct: bool) -> bool {
+    direct || size <= MAX_RELAYED
+}
+
 /// May this role invite and approve new people?
 pub fn may_approve(role: Role, policy: InvitePolicy) -> bool {
     match role {
@@ -59,6 +67,12 @@ mod tests {
         assert_eq!(next_clock(None), Some(0));
         assert_eq!(next_clock(Some(4)), Some(5));
         assert_eq!(next_clock(Some(u64::MAX)), None);
+    }
+
+    #[test]
+    fn only_small_files_use_a_relay() {
+        assert!(may_travel(MAX_RELAYED, false) && may_travel(MAX_RELAYED + 1, true));
+        assert!(!may_travel(MAX_RELAYED + 1, false));
     }
 
     #[test]

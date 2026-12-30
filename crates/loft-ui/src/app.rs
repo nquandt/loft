@@ -10,14 +10,18 @@ use gpui::{
     AnyElement, App, Context, Div, Entity, FocusHandle, FontWeight, IntoElement, Render, Role,
     SharedString, Subscription, Task, Window, div, prelude::*, px,
 };
-use loft_client::{Command, Conversation, ConversationId, Handle, InviteId, Snapshot, Stage};
+use loft_client::{
+    Command, Content, Conversation, ConversationId, Handle, InviteId, MessageId, Snapshot, Stage,
+};
 
 use crate::{
     Host,
-    conversation::ConversationView,
+    conversation::{ConversationView, Event},
+    files::Chosen,
     parts,
     text_box::{BoxEvent, TextBox, Typing},
     theme::Theme,
+    viewer::{Closed, Viewer},
     views::start::Start,
 };
 
@@ -76,6 +80,7 @@ pub struct Loft {
     /// The text that was copied last, to say so on its button.
     pub(crate) copied: Option<String>,
     conversations: HashMap<ConversationId, (Entity<ConversationView>, Subscription)>,
+    viewer: Option<(Entity<Viewer>, MessageId, Subscription)>,
     /// Runs while nobody is reachable, and ends with `offline`.
     waiting: Option<Task<()>>,
     offline: bool,
@@ -128,6 +133,7 @@ impl Loft {
             met: HashSet::new(),
             copied: None,
             conversations: HashMap::new(),
+            viewer: None,
             waiting: None,
             offline: false,
             focus,
@@ -146,6 +152,16 @@ impl Loft {
         for conversation in &new.conversations {
             if let Some((view, _)) = self.conversations.get(&conversation.id) {
                 view.update(cx, |view, cx| view.show(conversation, cx));
+            }
+        }
+
+        // The other person deleted the photo that is on the screen.
+        if let Some((_, message, _)) = &self.viewer {
+            let there = |m: &loft_client::Message| {
+                m.id == *message && matches!(m.content, Content::File(_))
+            };
+            if !new.conversations.iter().any(|c| c.messages.iter().any(there)) {
+                self.close_viewer(window, cx);
             }
         }
 
@@ -231,8 +247,26 @@ impl Loft {
 
     /// To the page that this one was opened from.
     pub fn go_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.viewer.is_some() {
+            return self.close_viewer(window, cx);
+        }
         self.contact = None;
         self.go(self.behind(), window, cx);
+    }
+
+    fn close_viewer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.viewer = None;
+        // As if the person had just come to this page.
+        self.go(self.place, window, cx);
+    }
+
+    /// Puts files into the message box of the open conversation.
+    pub fn attach(&mut self, files: Vec<Chosen>, window: &mut Window, cx: &mut Context<Self>) {
+        if let Place::Conversation(id) = self.place
+            && let Some(view) = self.conversation(id, window, cx)
+        {
+            view.update(cx, |view, cx| view.attach(files, cx));
+        }
     }
 
     fn behind(&self) -> Place {
@@ -270,9 +304,21 @@ impl Loft {
                 self.snapshot.conversations.iter().find(|c| c.id == id)?.clone();
             let handle = self.handle.clone();
             let view = cx.new(|cx| ConversationView::new(handle, conversation, window, cx));
-            let back = cx.subscribe_in(&view, window, |this, _, _, window, cx| {
-                this.go(Place::Home, window, cx);
-            });
+            let back =
+                cx.subscribe_in(&view, window, move |this, _, event, window, cx| match event {
+                    Event::Back => this.go(Place::Home, window, cx),
+                    Event::View(message, file) => {
+                        let handle = this.handle.clone();
+                        let file = file.clone();
+                        let new = cx.new(|cx| Viewer::new(handle, id, *message, file, window, cx));
+                        let closed =
+                            cx.subscribe_in(&new, window, |this, _, _: &Closed, window, cx| {
+                                this.close_viewer(window, cx);
+                            });
+                        this.viewer = Some((new, *message, closed));
+                        cx.notify();
+                    }
+                });
             self.conversations.insert(id, (view, back));
         }
         self.conversations.get(&id).map(|(view, _)| view.clone())
@@ -642,6 +688,7 @@ impl Render for Loft {
                     .child(screen)
                     .children(call),
             )
+            .children(self.viewer.as_ref().map(|(viewer, ..)| viewer.clone()))
     }
 }
 

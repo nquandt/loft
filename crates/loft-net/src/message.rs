@@ -1,6 +1,6 @@
 use std::fmt;
 
-use loft_data::{RoomId, SignedDeviceList, SignedEntry};
+use loft_data::{FileId, RoomId, SignedDeviceList, SignedEntry};
 use loft_log::Have;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
@@ -75,6 +75,48 @@ pub enum Message {
     ShareAttics {
         attics: Vec<ConnectionKey>,
     },
+    /// Files of the sender's person that the receiver may not have, with their sizes. The answer
+    /// is `FileHave` for those that it has, and `FileWant` for those that it wants.
+    FileOffer {
+        room: RoomId,
+        files: Vec<(FileId, u64)>,
+    },
+    /// The sender has these from the first to the last byte.
+    FileHave {
+        room: RoomId,
+        files: Vec<FileId>,
+    },
+    /// Asks for one chunk. The receiver of a file sets the pace: it asks for a few at a time.
+    FileWant {
+        room: RoomId,
+        file: FileId,
+        chunk: u32,
+    },
+    FileChunk {
+        file: FileId,
+        chunk: u32,
+        data: Vec<u8>,
+    },
+    /// The answer to a `FileWant` that gets no chunk.
+    FileMissing {
+        room: RoomId,
+        file: FileId,
+        why: Missing,
+    },
+    /// The messages of these files were deleted. It asks an attic to delete the bytes.
+    FileForget {
+        room: RoomId,
+        files: Vec<FileId>,
+    },
+}
+
+/// Why a chunk does not come.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Missing {
+    /// It is not there.
+    NotHere,
+    /// The file is too large for the relay between the two.
+    TooLargeForRelay,
 }
 
 /// The caller picks it at random.
@@ -134,6 +176,13 @@ mod kind {
     pub const CALL_CANDIDATE: u16 = 33;
     pub const CALL_MIC: u16 = 34;
     pub const CALL_END: u16 = 35;
+    pub const FILE_OFFER: u16 = 50;
+    pub const FILE_HAVE: u16 = 51;
+    pub const FILE_WANT: u16 = 52;
+    pub const FILE_CHUNK: u16 = 53;
+    pub const FILE_NOT_HERE: u16 = 54;
+    pub const FILE_TOO_LARGE: u16 = 55;
+    pub const FILE_FORGET: u16 = 56;
 }
 
 /// Known kind, but the fields do not decode.
@@ -188,6 +237,15 @@ impl Message {
             Self::PushSubscription(subscription) => fields(kind::PUSH_SUBSCRIPTION, subscription),
             Self::SharePeers { peers } => fields(kind::SHARE_PEERS, peers),
             Self::ShareAttics { attics } => fields(kind::SHARE_ATTICS, attics),
+            Self::FileOffer { room, files } => fields(kind::FILE_OFFER, &(room, files)),
+            Self::FileHave { room, files } => fields(kind::FILE_HAVE, &(room, files)),
+            Self::FileWant { room, file, chunk } => fields(kind::FILE_WANT, &(room, file, chunk)),
+            Self::FileChunk { file, chunk, data } => fields(kind::FILE_CHUNK, &(file, chunk, data)),
+            Self::FileMissing { room, file, why } => match why {
+                Missing::NotHere => fields(kind::FILE_NOT_HERE, &(room, file)),
+                Missing::TooLargeForRelay => fields(kind::FILE_TOO_LARGE, &(room, file)),
+            },
+            Self::FileForget { room, files } => fields(kind::FILE_FORGET, &(room, files)),
             Self::Call { call, signal } => match signal {
                 CallSignal::Ring => fields(kind::CALL_RING, call),
                 CallSignal::Offer(sdp) => fields(kind::CALL_OFFER, &(call, sdp)),
@@ -251,6 +309,34 @@ impl Message {
             kind::CALL_CANDIDATE => call(rest, CallSignal::Candidate)?,
             kind::CALL_MIC => call(rest, CallSignal::Mic)?,
             kind::CALL_END => call(rest, CallSignal::End)?,
+            kind::FILE_OFFER => {
+                let (room, files) = fields(rest)?;
+                Self::FileOffer { room, files }
+            }
+            kind::FILE_HAVE => {
+                let (room, files) = fields(rest)?;
+                Self::FileHave { room, files }
+            }
+            kind::FILE_WANT => {
+                let (room, file, chunk) = fields(rest)?;
+                Self::FileWant { room, file, chunk }
+            }
+            kind::FILE_CHUNK => {
+                let (file, chunk, data) = fields(rest)?;
+                Self::FileChunk { file, chunk, data }
+            }
+            kind::FILE_NOT_HERE => {
+                let (room, file) = fields(rest)?;
+                Self::FileMissing { room, file, why: Missing::NotHere }
+            }
+            kind::FILE_TOO_LARGE => {
+                let (room, file) = fields(rest)?;
+                Self::FileMissing { room, file, why: Missing::TooLargeForRelay }
+            }
+            kind::FILE_FORGET => {
+                let (room, files) = fields(rest)?;
+                Self::FileForget { room, files }
+            }
             _ => return Ok(None),
         }))
     }

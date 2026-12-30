@@ -3,11 +3,13 @@
 mod control;
 mod device_list;
 mod entry;
+mod file;
 mod sign;
 
 pub use control::*;
 pub use device_list::*;
 pub use entry::*;
+pub use file::*;
 pub use sign::*;
 
 use serde::{Deserialize, Serialize};
@@ -69,4 +71,4 @@ macro_rules! short_debug {
         }
     )*};
 }
-short_debug!(PersonId, DeviceId, RoomId, SealKey, RecordHash);
+short_debug!(PersonId, DeviceId, RoomId, SealKey, RecordHash, FileId);

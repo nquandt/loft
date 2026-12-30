@@ -3,6 +3,7 @@
 mod api;
 mod calls;
 mod core;
+mod files;
 mod push;
 mod room;
 mod rows;
@@ -10,5 +11,6 @@ mod run;
 
 pub use api::*;
 pub use core::{Config, Core, Effects};
+pub use files::FileSend;
 pub use push::{Notice, read_push};
-pub use run::{Failure, run};
+pub use run::{Failure, Part, run};

@@ -1,6 +1,6 @@
 //! What is stored, and under which key.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use loft_data::{DeviceId, KeyId, PersonId, RoomId, SecretKey, SignedDeviceList};
 use loft_log::Have;
@@ -23,6 +23,8 @@ pub const ENTRY: &[u8] = b"e/";
 pub const INVITED: &[u8] = b"i/";
 pub const ASKED: &[u8] = b"a/";
 pub const MARKS: &[u8] = b"m/";
+/// One for each file about which there is something to remember.
+pub const FILE: &[u8] = b"f/";
 pub const PUSH_ROOM: &[u8] = b"w/";
 
 pub fn key(prefix: &[u8], id: &[u8; 32]) -> Vec<u8> {
@@ -103,6 +105,24 @@ pub type Hints = BTreeMap<DeviceId, ConnectionKey>;
 pub struct Marks {
     pub in_attic: Have,
     pub delivered: Have,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+pub struct FileRow {
+    pub wish: Wish,
+    /// Devices and attics that said that they have the whole file.
+    pub holders: BTreeSet<DeviceId>,
+    /// Its message is deleted, but an attic still has to hear of it.
+    pub deleted: Option<RoomId>,
+}
+
+/// What the person said about fetching a file.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Wish {
+    #[default]
+    None,
+    Get,
+    Stop,
 }
 
 /// Enough for the service worker to open a push without reading the whole log.

@@ -1,11 +1,16 @@
 use std::fmt;
 use std::sync::Arc;
 
-use loft_net::{Hub, Incoming, Limits, Relays};
+use loft_data::FileInfo;
+use loft_files::chunk_key;
+use loft_net::{Hub, Incoming, Limits, Message, Relays};
+use loft_seal::FileKey;
 use loft_store::{Batch, Error as StoreError, Store};
+use n0_future::task;
 use n0_future::time::{self, Duration, SystemTime};
+use tokio::sync::mpsc;
 
-use crate::api::{CallEvent, Command, Snapshot, Stage, Worker};
+use crate::api::{CallEvent, Command, SendingId, Snapshot, Stage, Worker};
 use crate::core::{Config, Core, Effects};
 
 /// Why the client stopped, in words for the person.
@@ -20,6 +25,13 @@ impl fmt::Display for Failure {
 
 impl std::error::Error for Failure {}
 
+/// loft keeps two stores. The log is loaded as a whole at each start; the files are not.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Part {
+    Log,
+    Files,
+}
+
 /// How many waiting events are handled before the result is stored. One write for many
 /// entries makes the first sync fast.
 const TOGETHER: usize = 32;
@@ -30,9 +42,9 @@ fn now_ms() -> u64 {
 }
 
 /// Runs until the interface is gone or something fails for good. `open` opens the store, and
-/// again if the browser closed it.
+/// again if the browser closed it. Without a store for files the rest still works.
 pub async fn run<F>(
-    open: impl Fn() -> F,
+    open: impl Fn(Part) -> F,
     config: Config,
     relays: Relays,
     mut worker: Worker,
@@ -63,7 +75,7 @@ enum End {
 }
 
 async fn work<F>(
-    open: &impl Fn() -> F,
+    open: &impl Fn(Part) -> F,
     config: Config,
     relays: Relays,
     worker: &mut Worker,
@@ -71,9 +83,16 @@ async fn work<F>(
 where
     F: Future<Output = Result<Store, StoreError>>,
 {
-    let mut store = open().await.map_err(|e| explain(&e))?;
+    let mut store = open(Part::Log).await.map_err(|e| explain(&e))?;
     let rows = store.load(b"").await.map_err(|e| explain(&e))?;
     let mut core = Core::load(rows, config, now_ms());
+    let mut files = Files { store: None, sources: Vec::new() };
+    if let Ok(found) = open(Part::Files).await
+        && let Ok(keys) = found.keys(b"").await
+    {
+        files.store = Some(Arc::new(found));
+        core.load_files(keys, now_ms());
+    }
     let net = loft_net::Config {
         connection_key: core.connection_secret(),
         device_key: core.device_key(),
@@ -81,7 +100,7 @@ where
         limits: Limits::default(),
     };
     let mut wanted = core.wanted();
-    settle(open, &mut store, &mut core, None, worker).await?;
+    settle(open, &mut store, &mut files, &mut core, None, worker).await?;
     let mut hub =
         Hub::start(net).await.map_err(|e| Failure(format!("loft cannot use the network. {e}")))?;
     hub.keep_connected(wanted.iter().copied().map(Into::into));
@@ -101,15 +120,27 @@ where
                     hub.close().await;
                     return Ok(End::Closed);
                 };
-                if command == Command::StartOver {
-                    let rows = store.load(b"").await.map_err(|e| explain(&e))?;
-                    let keys: Vec<_> = rows.into_iter().map(|(key, _)| key).collect();
+                if matches!(command, Command::StartOver) {
+                    files.clear().await;
+                    let keys = store.keys(b"").await.map_err(|e| explain(&e))?;
                     save(open, &mut store, &[], &keys).await?;
                     hub.close().await;
                     return Ok(End::StartOver);
                 }
-                if command == Command::Wake {
+                if matches!(command, Command::Wake) {
                     hub.net().wake();
+                }
+                match &command {
+                    Command::SendFiles { files: new, .. } => {
+                        let found = new.iter().filter_map(|f| Some((f.id, f.bytes.take()?)));
+                        files.sources.extend(found);
+                    }
+                    Command::ReadFile { conversation, message, to } => {
+                        if let Some(info) = core.whole_file(*conversation, message.0) {
+                            files.read(info, to.clone());
+                        }
+                    }
+                    _ => {}
                 }
                 core.command(command, now_ms());
             }
@@ -122,7 +153,7 @@ where
                     }
                     continue;
                 }
-                handle(&mut core, incoming);
+                handle(&mut core, &hub, incoming);
                 for _ in 1..TOGETHER {
                     // Only what is here already.
                     let Some(Some(incoming)) = n0_future::future::poll_once(hub.next()).await else { break };
@@ -130,16 +161,19 @@ where
                         Incoming::Voice(from, frame) if core.hears(from, &frame) => {
                             let _ = worker.calls.send(CallEvent::Voice(frame));
                         }
-                        incoming => handle(&mut core, incoming),
+                        incoming => handle(&mut core, &hub, incoming),
                     }
                 }
+            }
+            (id, bytes) = next_bytes(&mut files.sources, core.importing()) => {
+                core.import(id, bytes.as_deref(), now_ms());
             }
             _ = clock.tick() => {
                 core.routes(hub.routes());
                 core.tick(now_ms());
             }
         }
-        settle(open, &mut store, &mut core, Some(&hub), worker).await?;
+        settle(open, &mut store, &mut files, &mut core, Some(&hub), worker).await?;
         let now_wanted = core.wanted();
         if now_wanted != wanted {
             wanted = now_wanted;
@@ -148,7 +182,11 @@ where
     }
 }
 
-fn handle(core: &mut Core, incoming: Incoming) {
+fn handle(core: &mut Core, hub: &Hub, incoming: Incoming) {
+    if let Incoming::Message(_, Message::FileWant { .. } | Message::FileChunk { .. }) = incoming {
+        // Whether it may go on depends on the way that is in use right now.
+        core.routes(hub.routes());
+    }
     match incoming {
         Incoming::Connected(peer) => core.connected(peer, now_ms()),
         Incoming::Disconnected(device) => core.disconnected(device),
@@ -158,10 +196,95 @@ fn handle(core: &mut Core, incoming: Incoming) {
     }
 }
 
+/// The next bytes of the file that the person is sending. Waits forever if there is none.
+async fn next_bytes(
+    sources: &mut Vec<(SendingId, mpsc::Receiver<Vec<u8>>)>,
+    importing: Option<(SendingId, bool)>,
+) -> (SendingId, Option<Vec<u8>>) {
+    match importing {
+        Some((id, true)) => (id, None),
+        Some((id, false)) => {
+            // Those before it were cancelled.
+            if let Some(at) = sources.iter().position(|(source, _)| *source == id) {
+                sources.drain(..at);
+            }
+            match sources.first_mut().filter(|(source, _)| *source == id) {
+                Some((_, bytes)) => (id, bytes.recv().await),
+                None => (id, None),
+            }
+        }
+        None => {
+            sources.clear();
+            std::future::pending().await
+        }
+    }
+}
+
+struct Files {
+    store: Option<Arc<Store>>,
+    /// Files that the person is sending, in the order in which they go.
+    sources: Vec<(SendingId, mpsc::Receiver<Vec<u8>>)>,
+}
+
+impl Files {
+    async fn commit<F>(&mut self, open: &impl Fn(Part) -> F, batch: Batch) -> Result<(), StoreError>
+    where
+        F: Future<Output = Result<Store, StoreError>>,
+    {
+        let Some(store) = &self.store else { return Err(StoreError::Closed) };
+        let result = store.commit(batch.clone()).await;
+        if !matches!(result, Err(StoreError::Closed | StoreError::Io(_))) {
+            return result;
+        }
+        // Phones close the database of an app in the background.
+        let store = Arc::new(open(Part::Files).await?);
+        self.store = Some(store.clone());
+        store.commit(batch).await
+    }
+
+    async fn chunk<F>(&mut self, open: &impl Fn(Part) -> F, key: &[u8]) -> Option<Vec<u8>>
+    where
+        F: Future<Output = Result<Store, StoreError>>,
+    {
+        let result = self.store.as_ref()?.get(key).await;
+        if !matches!(result, Err(StoreError::Closed)) {
+            return result.ok()?;
+        }
+        let store = Arc::new(open(Part::Files).await.ok()?);
+        self.store = Some(store.clone());
+        store.get(key).await.ok()?
+    }
+
+    /// In a task of its own, because whoever reads can be slow.
+    fn read(&self, info: Arc<FileInfo>, to: mpsc::Sender<Vec<u8>>) {
+        let Some(store) = self.store.clone() else { return };
+        let (file, key) = (info.id(), FileKey::new(&info.key));
+        task::spawn(async move {
+            for chunk in 0..u32::try_from(info.chunks.len()).unwrap_or(0) {
+                let sealed = store.get(&chunk_key(file, chunk)).await.ok().flatten();
+                let Some(bytes) = sealed.and_then(|sealed| key.open(chunk, &sealed)) else { break };
+                if to.send(bytes).await.is_err() {
+                    break;
+                }
+            }
+        });
+    }
+
+    async fn clear(&mut self) {
+        let Some(store) = &self.store else { return };
+        let mut batch = Batch::new();
+        for key in store.keys(b"").await.unwrap_or_default() {
+            batch.delete(key);
+        }
+        let _ = store.commit(batch).await;
+    }
+}
+
 /// Stores, then sends, then shows.
 async fn settle<F>(
-    open: &impl Fn() -> F,
+    open: &impl Fn(Part) -> F,
     store: &mut Store,
+    files: &mut Files,
     core: &mut Core,
     hub: Option<&Hub>,
     worker: &Worker,
@@ -171,7 +294,20 @@ where
 {
     // First, because it also writes the rows for the service worker.
     let snapshot = core.snapshot();
-    let Effects { puts, deletes, sends, calls } = core.take_effects();
+    let Effects { puts, deletes, mut sends, calls, file_puts, file_deletes, file_sends } =
+        core.take_effects();
+    if !file_puts.is_empty() {
+        let mut batch = Batch::new();
+        let mut keys = Vec::new();
+        for (key, value) in file_puts {
+            keys.push(key.clone());
+            batch.put(key, value);
+        }
+        if let Err(error) = files.commit(open, batch).await {
+            core.files_not_stored(&keys, error == StoreError::Full);
+            sends.retain(|(_, message)| !matches!(message, Message::FileHave { .. }));
+        }
+    }
     if !puts.is_empty() || !deletes.is_empty() {
         save(open, store, &puts, &deletes).await?;
     }
@@ -179,6 +315,21 @@ where
         for (to, message) in sends {
             hub.send(to, message);
         }
+        for send in file_sends {
+            let (to, file, chunk) = (send.to, send.file, send.chunk);
+            // Without an answer the other side asks someone else after a while.
+            if let Some(data) = files.chunk(open, &chunk_key(file, chunk)).await {
+                hub.send(to, Message::FileChunk { file, chunk, data });
+            }
+        }
+    }
+    if !file_deletes.is_empty() {
+        let mut batch = Batch::new();
+        for key in file_deletes {
+            batch.delete(key);
+        }
+        // What stays is removed at the next start.
+        let _ = files.commit(open, batch).await;
     }
     for event in calls {
         let _ = worker.calls.send(event);
@@ -194,7 +345,7 @@ where
 }
 
 async fn save<F>(
-    open: &impl Fn() -> F,
+    open: &impl Fn(Part) -> F,
     store: &mut Store,
     puts: &[(Vec<u8>, Vec<u8>)],
     deletes: &[Vec<u8>],
@@ -217,7 +368,7 @@ where
             return Err(explain(&error));
         }
         time::sleep(Duration::from_millis(200 << attempt)).await;
-        if let Ok(new) = open().await {
+        if let Ok(new) = open(Part::Log).await {
             if new.created() {
                 return Err(Failure("The browser removed the data of loft on this device.".into()));
             }

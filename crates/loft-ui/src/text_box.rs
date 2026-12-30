@@ -3,13 +3,13 @@
 use std::{mem::take, ops::Range, time::Duration};
 
 use gpui::{
-    Anchor, App, Autocapitalize, Bounds, ClipboardKind, Context, CursorStyle, DispatchPhase,
-    Element, ElementId, ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle,
-    GlobalElementId, HighlightStyle, InspectorElementId, IntoElement, LayoutId, LongPressEvent,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, Role,
-    ScrollHandle, SharedString, StyledText, Subscription, Task, TextInputAction,
-    TextInputConfiguration, TextLayout, TouchPhase, UTF16Selection, UnderlineStyle, Window,
-    actions, anchored, deferred, div, fill, point, prelude::*, px, size,
+    Anchor, App, Autocapitalize, Bounds, ClipboardEntry, ClipboardKind, Context, CursorStyle,
+    DispatchPhase, Element, ElementId, ElementInputHandler, Entity, EntityInputHandler,
+    EventEmitter, FocusHandle, GlobalElementId, HighlightStyle, InspectorElementId, IntoElement,
+    LayoutId, LongPressEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad,
+    Pixels, Point, Role, ScrollHandle, SharedString, StyledText, Subscription, Task,
+    TextInputAction, TextInputConfiguration, TextLayout, TouchPhase, UTF16Selection,
+    UnderlineStyle, Window, actions, anchored, deferred, div, fill, point, prelude::*, px, size,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -380,7 +380,18 @@ impl TextBox {
         let read = cx.read_clipboard_async(ClipboardKind::Standard);
         cx.spawn_in(window, async move |this, cx| match read.await {
             Ok(Some(item)) => {
-                if let Some(text) = item.text() {
+                let image = item.entries().iter().find_map(|entry| match entry {
+                    ClipboardEntry::Image(image) => Some(image.clone()),
+                    _ => None,
+                });
+                if let Some(image) = image {
+                    cx.update(|_, cx| {
+                        if let Some(files) = cx.global::<Host>().files.clone() {
+                            files.pasted(image.format.mime_type(), image.bytes, cx);
+                        }
+                    })
+                    .ok();
+                } else if let Some(text) = item.text() {
                     this.update_in(cx, |this, window, cx| this.insert(&text, window, cx)).ok();
                 }
             }

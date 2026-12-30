@@ -11,6 +11,7 @@ workspace = true
 getrandom.workspace = true
 loft-chat.workspace = true
 loft-data.workspace = true
+loft-files.workspace = true
 loft-log.workspace = true
 loft-net.workspace = true
 loft-people.workspace = true

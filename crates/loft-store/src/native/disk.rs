@@ -94,6 +94,14 @@ impl Database {
         Ok(rows)
     }
 
+    pub(super) fn keys(&self, prefix: &[u8]) -> Result<Vec<Vec<u8>>> {
+        let mut query = self.sqlite.prepare(
+            "SELECT key FROM kv WHERE key >= ?1 AND (?2 IS NULL OR key < ?2) ORDER BY key",
+        )?;
+        let keys = query.query_map(params![prefix, prefix_end(prefix)], |row| row.get(0))?;
+        Ok(keys.collect::<std::result::Result<_, _>>()?)
+    }
+
     pub(super) fn get(&self, key: &[u8]) -> Result<Option<Vec<u8>>> {
         let sealed: Option<Vec<u8>> = self
             .sqlite

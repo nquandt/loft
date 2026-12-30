@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use loft_data::{Body, DeviceList, Header, ListedDevice, RoomId, SealKey, SignedEntry};
+use loft_data::{Body, DeviceList, FileId, Header, ListedDevice, RoomId, SealKey, SignedEntry};
 use loft_log::Have;
 use loft_net::*;
 
@@ -35,6 +35,7 @@ fn one_of_each() -> Vec<Message> {
         removed: vec![],
     };
     let have = Have(BTreeMap::from([(device_key(1).device(), 7)]));
+    let file = FileId([6; 32]);
     let (room, address) = (RoomId([3; 32]), MailboxAddress([4; 32]));
     vec![
         Message::Introduce { devices: list.sign(&person).unwrap() },
@@ -62,6 +63,13 @@ fn one_of_each() -> Vec<Message> {
         Message::Call { call: [8; 16], signal: CallSignal::Candidate("{}".into()) },
         Message::Call { call: [8; 16], signal: CallSignal::Mic(false) },
         Message::Call { call: [8; 16], signal: CallSignal::End("declined".into()) },
+        Message::FileOffer { room, files: vec![(file, 5), (file, u64::MAX)] },
+        Message::FileHave { room, files: vec![file] },
+        Message::FileWant { room, file, chunk: 3 },
+        Message::FileChunk { file, chunk: 3, data: vec![1, 2] },
+        Message::FileMissing { room, file, why: Missing::NotHere },
+        Message::FileMissing { room, file, why: Missing::TooLargeForRelay },
+        Message::FileForget { room, files: vec![file] },
     ]
 }
 

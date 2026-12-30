@@ -79,6 +79,15 @@ impl Store {
         }
     }
 
+    /// The keys that start with `prefix`, in key order, without reading their values.
+    pub async fn keys(&self, prefix: &[u8]) -> Result<Vec<Vec<u8>>> {
+        match &self.backend {
+            Backend::Disk(disk) => disk.keys(prefix).await,
+            #[cfg(any(test, feature = "testing"))]
+            Backend::Memory(disk) => disk.keys(prefix),
+        }
+    }
+
     pub async fn get(&self, key: &[u8]) -> Result<Option<Vec<u8>>> {
         match &self.backend {
             Backend::Disk(disk) => disk.get(key).await,

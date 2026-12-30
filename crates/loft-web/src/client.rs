@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use loft_client::{Config, Handle, Snapshot, Stage, channel};
+use loft_client::{Config, Handle, Part, Snapshot, Stage, channel};
 use loft_net::Relays;
 use loft_store::Store;
 
@@ -14,7 +14,11 @@ pub fn start(relay: Option<String>) -> Handle {
     let config = Config { site: SITE.unwrap_or("https://loft.femur.dev").into(), calls: true };
     let relays = relay.map_or(Relays::Public, |url| Relays::Custom(vec![url]));
     wasm_bindgen_futures::spawn_local(async move {
-        if let Err(why) = loft_client::run(|| Store::open("loft"), config, relays, worker).await {
+        let open = |part| match part {
+            Part::Log => Store::open("loft"),
+            Part::Files => Store::open("loft-files"),
+        };
+        if let Err(why) = loft_client::run(open, config, relays, worker).await {
             log::warn!("the client stopped: {why}");
         }
     });

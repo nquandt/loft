@@ -12,8 +12,10 @@ iroh-relay = { workspace = true, features = ["server"] }
 loft-attic.workspace = true
 loft-client.workspace = true
 loft-data.workspace = true
+loft-files.workspace = true
 loft-log.workspace = true
 loft-net.workspace = true
+loft-seal.workspace = true
 loft-store = { workspace = true, features = ["testing"] }
 postcard.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }

@@ -31,6 +31,7 @@ pub fn run(folder: &Path) {
                         Notifications::Off
                     },
                     turn_on_notifications: Some(Rc::new(|_| {})),
+                    files: Some(Rc::new(testing::System::default())),
                     share: phone.then(|| Rc::new(|_: &str| {}) as Rc<_>),
                     ..Host::default()
                 };

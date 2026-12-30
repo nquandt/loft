@@ -48,6 +48,33 @@ pub struct Sealed {
     data: Vec<u8>,
 }
 
+/// Seals the chunks of one file. Each file has its own key, so the number of a chunk is enough for
+/// its nonce. Never seal two versions of a file with one key.
+pub struct FileKey(XChaCha20Poly1305);
+
+impl FileKey {
+    /// What sealing adds to a chunk.
+    pub const EXTRA: usize = 16;
+
+    pub fn new(key: &[u8; 32]) -> Self {
+        Self(XChaCha20Poly1305::new(key.into()))
+    }
+
+    pub fn seal(&self, chunk: u32, plain: &[u8]) -> Option<Vec<u8>> {
+        self.0.encrypt(&Self::nonce(chunk), plain).ok()
+    }
+
+    pub fn open(&self, chunk: u32, sealed: &[u8]) -> Option<Vec<u8>> {
+        self.0.decrypt(&Self::nonce(chunk), sealed).ok()
+    }
+
+    fn nonce(chunk: u32) -> XNonce {
+        let mut nonce = [0; 24];
+        nonce[..4].copy_from_slice(&chunk.to_le_bytes());
+        XNonce::from(nonce)
+    }
+}
+
 /// Lengths are rounded up to this, so that the attic learns less from the size.
 const PAD: usize = 64;
 
@@ -145,6 +172,12 @@ impl fmt::Debug for SealSecret {
     }
 }
 
+impl fmt::Debug for FileKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("FileKey(hidden)")
+    }
+}
+
 impl fmt::Debug for RoomKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("RoomKey(hidden)")
@@ -178,6 +211,16 @@ mod tests {
         let key = RoomKey::new([5; 32]);
         let size = |text: &[u8]| key.seal(ROOM, ME, text, [3; 24]).unwrap().data.len();
         assert_eq!(size(b"yes"), size(b"a somewhat longer answer"));
+    }
+
+    #[test]
+    fn a_chunk_opens_only_with_its_key_and_in_its_place() {
+        let key = FileKey::new(&[5; 32]);
+        let sealed = key.seal(1, b"part").unwrap();
+        assert_eq!(sealed.len(), 4 + FileKey::EXTRA);
+        assert_eq!(key.open(1, &sealed).as_deref(), Some(&b"part"[..]));
+        assert_eq!(key.open(2, &sealed), None);
+        assert_eq!(FileKey::new(&[6; 32]).open(1, &sealed), None);
     }
 
     #[test]

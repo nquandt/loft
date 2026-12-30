@@ -28,6 +28,8 @@ loft-client.workspace = true
 loft-net.workspace = true
 loft-store.workspace = true
 loft-ui.workspace = true
+image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
 log = "0.4"
+loft-files.workspace = true
 png = { version = "0.18", optional = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "net", "sync", "time"] }
