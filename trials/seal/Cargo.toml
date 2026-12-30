@@ -1,0 +1,96 @@
+[workspace]
+exclude = [".patched"]
+
+[package]
+name = "seal-trial"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["rlib", "cdylib"]
+
+[features]
+default = ["hpke", "panda", "mls", "olm"]
+hpke = ["dep:hpke"]
+panda = ["dep:p2panda-encryption", "dep:getrandom02", "dep:getrandom03"]
+mls = ["dep:openmls", "dep:openmls_rust_crypto", "dep:openmls_basic_credential", "dep:openmls_traits"]
+olm = ["dep:vodozemac"]
+# p2panda's own test helpers, only to show the library's unmodified behaviour.
+upstream = ["panda", "p2panda-encryption/test_utils"]
+
+[dependencies]
+p2panda-encryption = { version = "=0.8.3", optional = true }
+openmls = { version = "=0.10.0", optional = true }
+openmls_rust_crypto = { version = "=0.7.0", optional = true }
+openmls_basic_credential = { version = "=0.7.0", optional = true }
+openmls_traits = { version = "=0.7.0", optional = true }
+vodozemac = { version = "=0.12.0", optional = true }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = { version = "0.11", default-features = false }
+chacha20poly1305 = { version = "0.11", default-features = false, features = ["alloc", "zeroize"] }
+ed25519-dalek = { version = "3", default-features = false, features = ["serde", "zeroize", "alloc", "fast"] }
+getrandom = "0.4"
+postcard = { version = "1.1", default-features = false, features = ["alloc"] }
+zeroize = { version = "1", features = ["derive", "serde"] }
+hpke = { version = "=0.15.3", optional = true, default-features = false, features = ["alloc", "chacha", "x25519", "getrandom"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = "0.2"
+getrandom02 = { package = "getrandom", version = "0.2", features = ["js"], optional = true }
+getrandom03 = { package = "getrandom", version = "0.3", features = ["wasm_js"], optional = true }
+getrandom = { version = "0.4", features = ["wasm_js"] }
+openmls = { version = "=0.10.0", optional = true, features = ["js"] }
+vodozemac = { version = "=0.12.0", optional = true, features = ["wasm_js"] }
+
+[dev-dependencies]
+wasm-bindgen-test = "0.3"
+web-time = "1"
+ed25519-dalek = "3"
+hpke = { version = "=0.15.3", default-features = false, features = ["alloc", "chacha", "x25519", "getrandom"] }
+
+[[test]]
+name = "upstream"
+required-features = ["upstream"]
+
+[[test]]
+name = "rules"
+required-features = []
+
+[[test]]
+name = "mls"
+required-features = ["mls"]
+
+[[test]]
+name = "olm"
+required-features = ["olm"]
+
+[[test]]
+name = "speed"
+required-features = ["hpke", "panda", "mls", "olm"]
+
+[profile.dev]
+debug = 0
+incremental = false
+
+# Tests are heavy on public-key work.
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+debug = 0
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+
+[profile.speed]
+inherits = "release"
+opt-level = 3
+panic = "unwind"
+
+[[example]]
+name = "restart"
+required-features = ["hpke", "panda"]
