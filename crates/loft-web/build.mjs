@@ -37,7 +37,9 @@ const HEADERS = {
     + `connect-src 'self' https: wss:${process.env.ORIGIN ? '' : ' http://127.0.0.1:* ws://127.0.0.1:*'}; `
     + "worker-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
 };
-const cacheFor = (name) => /\.[0-9a-f]{12}\.(js|wasm)$/.test(name) ? 'public, max-age=31536000, immutable' : 'no-cache';
+const cacheFor = (name) => /\.[0-9a-f]{12}\.(js|wasm)$/.test(name) ? 'public, max-age=31536000, immutable'
+  // Cloudflare tells browsers to keep other scripts for hours, also with no-cache.
+  : ['sw.js', 'version.json'].includes(name) ? 'no-store' : 'no-cache';
 
 async function download(url, sha256, folder) {
   if (existsSync(folder)) return;
@@ -128,6 +130,12 @@ async function build() {
   };
   const [glue, code, worker] = [seal('loft.js'), seal('loft_bg.wasm'), seal('worker_bg.wasm')];
   change('host.js', [["'./loft.js'", `'./${glue}'`], ["'loft_bg.wasm'", `'${code}'`]]);
+  // The day is for people, the rest names the content. Any change makes a new version.
+  const parts = ['host.js', 'update.js', 'index.html', 'sw.js', 'manifest.webmanifest', 'icon-180.png', 'icon-192.png'];
+  const version = `${new Date().toISOString().slice(0, 10)}-${hash([glue, code, worker, process.env.ORIGIN, ...parts.map((name) => hash(readFileSync(join(fresh, name))))].join()).slice(0, 6)}`;
+  const update = seal('update.js');
+  change('host.js', [["'./update.js'", `'./${update}'`], ['__VERSION__', version]]);
+  write('version.json', JSON.stringify({ version }));
   const host = seal('host.js');
   change('index.html', [['src="host.js"', `src="${host}"`]]);
   if (process.env.ORIGIN) {
@@ -137,16 +145,14 @@ async function build() {
     for (const icon of manifest.icons) icon.src = absolute(icon.src);
     change('index.html', [['href="manifest.webmanifest"', `href="data:application/manifest+json,${encodeURIComponent(JSON.stringify(manifest))}"`]]);
   }
-  const files = [glue, code, host, worker, 'icon-180.png', 'icon-192.png'].map((name) => `/${name}`);
+  const files = [glue, code, host, update, worker, 'icon-180.png', 'icon-192.png'].map((name) => `/${name}`);
   change('sw.js', [["['__FILES__']", JSON.stringify(files)], ["'__WORKER__'", `'/${worker}'`], ["'__WORKER__'", `'/${worker}'`]]);
   write('sw.js', `${read('sw.js')}\n${read('worker.js')}`);
   rmSync(join(fresh, 'worker.js'));
-  // Any change makes a new version, and so a new cache.
-  const version = hash(['index.html', 'sw.js', 'icon-180.png', 'icon-192.png'].map((name) => hash(readFileSync(join(fresh, name)))).join()).slice(0, 12);
   change('sw.js', [['__VERSION__', version]]);
   // For hosts of static files that read this file, such as Cloudflare Pages.
   write('_headers', ['/*', ...Object.entries(HEADERS).map(([name, value]) => `  ${name}: ${value}`),
-    ...[glue, code, host, worker].flatMap((name) => [`/${name}`, `  cache-control: ${cacheFor(name)}`]), ''].join('\n'));
+    ...[glue, code, host, update, worker, 'sw.js', 'version.json'].flatMap((name) => [`/${name}`, `  cache-control: ${cacheFor(name)}`]), ''].join('\n'));
 
   for (const name of readdirSync(fresh).filter((n) => /\.(wasm|js|html)$/.test(n))) {
     const data = readFileSync(join(fresh, name));
@@ -162,7 +168,7 @@ async function build() {
 }
 
 function serve() {
-  const types = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.wasm': 'application/wasm', '.png': 'image/png', '.svg': 'image/svg+xml', '.webmanifest': 'application/manifest+json' };
+  const types = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.json': 'application/json', '.wasm': 'application/wasm', '.png': 'image/png', '.svg': 'image/svg+xml', '.webmanifest': 'application/manifest+json' };
   const port = Number(process.env.PORT ?? 8790);
   createServer((request, response) => {
     let path;

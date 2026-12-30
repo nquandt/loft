@@ -225,6 +225,26 @@ impl Loft {
         cx.notify();
     }
 
+    /// A restart now would lose nothing: no draft, no secret on the screen, nothing half done.
+    pub fn may_restart(&self, cx: &App) -> bool {
+        let calm = match self.place {
+            Place::Home | Place::Conversation(_) | Place::Settings => true,
+            Place::New
+            | Place::Moment
+            | Place::Invite(_)
+            | Place::BeforeContact
+            | Place::Attic
+            | Place::AddDevice => false,
+        };
+        match self.snapshot.stage {
+            Stage::Ready => {
+                calm && self.conversations.values().all(|(view, _)| !view.read(cx).has_draft(cx))
+            }
+            Stage::Loading | Stage::Failed(_) | Stage::OpenElsewhere => true,
+            Stage::Welcome | Stage::SaveWords(_) | Stage::OldCopy => false,
+        }
+    }
+
     fn conversation(
         &mut self,
         id: ConversationId,

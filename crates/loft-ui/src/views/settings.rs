@@ -93,7 +93,14 @@ impl Loft {
                 "People you talk to can see your IP address. It shows roughly where you are.",
                 theme.low,
                 cx,
-            ));
+            ))
+            .child(parts::small(format!("Version {}", cx.global::<Host>().version), theme.low, cx))
+            .children(
+                cx.global::<Host>()
+                    .sizes
+                    .clone()
+                    .map(|sizes| parts::small(format!("Screen {}", sizes()), theme.low, cx)),
+            );
         self.page("Settings", wide, theme, cx, content)
     }
 

@@ -41,6 +41,10 @@ pub struct Host {
     pub look: Option<WindowAppearance>,
     /// What other devices call this one, such as "iPhone".
     pub device_label: String,
+    /// Which build this is, for the settings.
+    pub version: String,
+    /// The heights of the screen and the page, to find layout faults on phones.
+    pub sizes: Option<Rc<dyn Fn() -> String>>,
     pub notifications: Notifications,
     /// Asks for permission and subscribes. Runs inside the person's tap.
     pub turn_on_notifications: Option<TurnOn>,
@@ -60,6 +64,8 @@ impl Default for Host {
             home_screen_first: false,
             look: None,
             device_label: "This device".into(),
+            version: "test".into(),
+            sizes: None,
             notifications: Notifications::None,
             turn_on_notifications: None,
             share: None,

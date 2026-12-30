@@ -174,6 +174,10 @@ impl ConversationView {
         body(self.conversation.messages.get(ix)?)
     }
 
+    pub(crate) fn has_draft(&self, cx: &App) -> bool {
+        !self.composer.read(cx).is_blank()
+    }
+
     fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.composer.read(cx).is_blank() {
             return;

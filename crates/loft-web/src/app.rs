@@ -30,6 +30,7 @@ pub fn start() {
                 _ => client::start(host::text("relay")),
             };
             let push = handle.clone();
+            let installed = host::flag("blurredTop");
             let about = Host {
                 touch: host::flag("touch"),
                 browser_paste: true,
@@ -37,6 +38,10 @@ pub fn start() {
                 clipboard: host::flag("clipboard"),
                 home_screen_first: host::flag("homeScreenFirst"),
                 device_label: host::text("deviceLabel").unwrap_or_default(),
+                version: host::text("version").unwrap_or_default(),
+                sizes: installed.then(|| {
+                    Rc::new(|| host::call("sizes", "").as_string().unwrap_or_default()) as Rc<_>
+                }),
                 notifications: notifications(&host::text("notifications").unwrap_or_default()),
                 turn_on_notifications: Some(Rc::new(move |cx| turn_on(push.clone(), cx))),
                 share: host::flag("canShare").then(|| {
@@ -69,6 +74,11 @@ pub fn start() {
                             host::call("setState", &format!("{:?}", handle.snapshot()));
                         });
                     }
+                    let (asked, app) = (loft.clone(), cx.to_async());
+                    host::listen("askSafe", move |_| {
+                        let safe = app.clone().update(|cx| asked.read(cx).may_restart(cx));
+                        host::call("setSafe", if safe { "yes" } else { "no" });
+                    });
                     let open = window.window_handle();
                     let app = cx.to_async();
                     host::listen("openLink", move |link| {

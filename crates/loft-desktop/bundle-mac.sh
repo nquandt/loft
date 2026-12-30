@@ -10,6 +10,8 @@ target=${CARGO_TARGET_DIR:-target}
 out=target/mac
 app=$out/loft.app
 export MACOSX_DEPLOYMENT_TARGET=12.0
+LOFT_VERSION="$(date -u +%F)-$(git rev-parse --short=6 HEAD)"
+export LOFT_VERSION
 cargo build --release -p loft-desktop --no-default-features
 rm -rf "$out"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$out/loft.iconset"

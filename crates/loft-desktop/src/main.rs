@@ -96,7 +96,11 @@ fn main() {
 
 fn host() -> Host {
     let device_label = if cfg!(target_os = "macos") { "Mac" } else { "PC" };
-    Host { device_label: device_label.into(), ..Host::default() }
+    Host {
+        device_label: device_label.into(),
+        version: option_env!("LOFT_VERSION").unwrap_or("not released").into(),
+        ..Host::default()
+    }
 }
 
 fn real(data: Option<String>, relay: Option<String>, cx: &mut App) -> Handle {

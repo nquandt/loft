@@ -231,6 +231,20 @@ fn a_phone_shows_one_screen_at_a_time(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn restarts_only_when_nothing_is_lost(cx: &mut TestAppContext) {
+    let mut kim = Person::new("talk", WIDE, cx);
+    let may =
+        |kim: &mut Person| kim.loft.clone().read_with(&kim.cx, |loft, cx| loft.may_restart(cx));
+    assert!(may(&mut kim));
+    kim.write("a draft");
+    assert!(!may(&mut kim));
+    kim.keys("enter");
+    assert!(may(&mut kim));
+    let mut new = Person::new("words", WIDE, cx);
+    assert!(!may(&mut new), "the words are on the screen");
+}
+
+#[gpui::test]
 fn deletes_my_message_after_asking(cx: &mut TestAppContext) {
     let mut sam = Person::new("talk", WIDE, cx);
     let open = |sam: &mut Person, name: &str| {

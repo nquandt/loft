@@ -1,5 +1,8 @@
 // Starts the web app, and does for it what only a page can do. The app finds the object `loft`
-// (src/host.rs) and adds its own functions to it: openLink, wake and, for tests, state.
+// (src/host.rs) and adds its own functions to it: openLink, wake, askSafe and, for tests, state.
+import { keepUpdated } from './update.js';
+
+const VERSION = '__VERSION__';
 
 // A phone has no console, so the page says it when loft stops.
 let ready = false;
@@ -82,7 +85,18 @@ async function newSubscription() {
   };
 }
 
-let shown = '';
+// Above everything, because the app itself may be busy or broken.
+function tellUpdate(reload) {
+  document.getElementById('update')?.remove();
+  if (!reload) return;
+  const button = document.createElement('button');
+  button.id = 'update';
+  button.textContent = 'New version of loft. Tap to update';
+  button.onclick = reload;
+  document.body.append(button);
+}
+
+let shown = '', safe = false;
 globalThis.loft = {
   demo: demo === '1' ? 'welcome' : demo,
   relay: local ? query.get('relay') : null,
@@ -94,6 +108,17 @@ globalThis.loft = {
   clipboard: isSecureContext && !!navigator.clipboard,
   canShare: !!navigator.share,
   deviceLabel,
+  version: VERSION,
+  // The heights that an iPhone reports wrongly at times: screen, window, page, and its safe areas.
+  sizes() {
+    const probe = document.createElement('div');
+    probe.style.cssText = 'position:fixed;visibility:hidden;padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom)';
+    document.body.append(probe);
+    const { paddingTop, paddingBottom } = getComputedStyle(probe);
+    const canvas = document.querySelector('canvas')?.getBoundingClientRect().height;
+    probe.remove();
+    return [screen.height, innerHeight, document.documentElement.clientHeight, canvas, parseInt(paddingTop), parseInt(paddingBottom)].join(' ');
+  },
   notifications: notifications(),
   // Runs inside a tap: browsers ask for permission only then.
   async subscribe() {
@@ -108,6 +133,7 @@ globalThis.loft = {
   },
   share(url) { navigator.share({ url }).catch(() => {}); },
   setState(text) { shown = text; },
+  setSafe(text) { safe = text === 'yes'; },
   readState() { this.state?.(); return shown; },
   ready() {
     ready = true;
@@ -120,11 +146,20 @@ globalThis.loft = {
 };
 
 async function start() {
+  let registered = Promise.resolve();
   if ('serviceWorker' in navigator) {
     // Loading a new version must not depend on it, so a failure is only written down.
-    navigator.serviceWorker.register('sw.js').catch((error) => console.warn('no service worker:', error));
+    registered = navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' })
+      .catch((error) => console.warn('no service worker:', error));
     navigator.serviceWorker.addEventListener('message', ({ data }) => { if (data === 'wake') loft.wake?.(''); });
   }
+  keepUpdated({
+    build: VERSION,
+    registered,
+    // Before the app runs there is nothing to lose. It says no while there is a draft or a secret.
+    safe() { safe = !ready; loft.askSafe?.(''); return safe; },
+    tell: tellUpdate,
+  });
   const mine = demo !== null || await first();
   loft.elsewhere = !mine;
   if (mine) {
