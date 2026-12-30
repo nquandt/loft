@@ -1128,6 +1128,13 @@ impl Core {
         })
     }
 
+    /// Connected devices that may learn the network addresses of this one: its own person's and
+    /// those of friends, but nobody who is only invited, and no attic.
+    pub fn may_be_direct(&self) -> BTreeSet<DeviceId> {
+        let near = |device: &DeviceId| self.is_near(*device) && !self.is_attic(*device);
+        self.peers.keys().copied().filter(near).collect()
+    }
+
     fn learn_hints(&mut self, from: DeviceId, peers: &[Peer]) {
         let near = self.is_near(from);
         if !near && !self.is_attic(from) {

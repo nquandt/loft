@@ -17,16 +17,22 @@ postcard.workspace = true
 serde.workspace = true
 tokio.workspace = true
 
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+js-sys = "0.3"
+wasm-bindgen.workspace = true
+wasm-bindgen-futures.workspace = true
+web-sys = { version = "0.3", features = ["MessageEvent", "RtcConfiguration", "RtcDataChannel", "RtcDataChannelInit", "RtcDataChannelType", "RtcIceCandidate", "RtcIceCandidateInit", "RtcIceServer", "RtcPeerConnection", "RtcPeerConnectionIceEvent", "RtcPeerConnectionState", "RtcSdpType", "RtcSessionDescription", "RtcSessionDescriptionInit"] }
+
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 iroh-relay = { workspace = true, features = ["server"] }
 serde_json.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "net", "process", "rt-multi-thread"] }
 
-[target.'cfg(target_arch = "wasm32")'.dev-dependencies]
-wasm-bindgen.workspace = true
-wasm-bindgen-futures.workspace = true
-
-# The page of the browser test.
+# The pages of the browser tests.
 [[example]]
 name = "browser"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "direct"
 crate-type = ["cdylib"]

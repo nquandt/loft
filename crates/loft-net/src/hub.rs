@@ -1,4 +1,7 @@
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::{BTreeSet, HashMap},
+    sync::Arc,
+};
 
 use loft_data::DeviceId;
 use n0_future::task::{self, AbortOnDropHandle};
@@ -6,7 +9,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
 
 use crate::{
     Address, Config, Connection, ConnectionId, Event, Events, Message, Net, Peer, Route, Sender,
-    StartError,
+    StartError, connection::Frame,
 };
 
 /// All connections of a `Net` as one stream of events, for a caller that handles one event at a
@@ -27,7 +30,7 @@ pub struct Hub {
 
 struct Link {
     id: ConnectionId,
-    outbox: mpsc::UnboundedSender<(Vec<u8>, OwnedSemaphorePermit)>,
+    outbox: mpsc::UnboundedSender<(Frame, OwnedSemaphorePermit)>,
     space: Arc<Semaphore>,
     task: AbortOnDropHandle<()>,
     sender: Sender,
@@ -61,6 +64,11 @@ impl Hub {
 
     pub fn keep_connected(&self, addresses: impl IntoIterator<Item = Address>) {
         self.net.keep_connected(addresses);
+    }
+
+    /// The devices that may learn the addresses of this one. See `Net::allow_direct`.
+    pub fn allow_direct(&self, devices: BTreeSet<DeviceId>) {
+        self.net.allow_direct(devices);
     }
 
     /// `None` after the network ended. Dropping the future loses nothing.
@@ -138,11 +146,22 @@ impl Hub {
     /// Disconnects a device for which too much waits: after it returns, its `Have` says what is
     /// still missing.
     pub fn send(&self, to: DeviceId, message: Message) {
-        let (Some(link), Some(frame)) = (self.links.get(&to), message.encode()) else { return };
-        let size = u32::try_from(frame.len()).unwrap_or(u32::MAX);
+        self.put(to, &message, false);
+    }
+
+    /// Like `send`, but the message gets lost if there is no direct path when its turn comes. For
+    /// bulk data that must not load a relay. If the path dies, up to half a megabyte and one
+    /// message still go through the relay. Only an answer of the peer shows what arrived.
+    pub fn send_direct(&self, to: DeviceId, message: Message) {
+        self.put(to, &message, true);
+    }
+
+    fn put(&self, to: DeviceId, message: &Message, only_direct: bool) {
+        let (Some(link), Some(bytes)) = (self.links.get(&to), message.encode()) else { return };
+        let size = u32::try_from(bytes.len()).unwrap_or(u32::MAX);
         match link.space.clone().try_acquire_many_owned(size) {
             Ok(permit) => {
-                let _ = link.outbox.send((frame, permit));
+                let _ = link.outbox.send((Frame { bytes, only_direct }, permit));
             }
             // The task owns the connection, and `Net` reports its end.
             Err(_) => link.task.abort(),
