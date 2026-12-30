@@ -118,9 +118,11 @@ pub enum CallAction {
     Mute(bool),
     /// Loud, or on the earpiece of a phone.
     Speaker(bool),
+    Camera(bool),
+    Screen(bool),
 }
 
-/// The one voice call of this device.
+/// The one call of this device.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Call {
     pub conversation: ConversationId,
@@ -133,6 +135,9 @@ pub struct Call {
     pub they_are_muted: bool,
     /// `None` where there is nothing to choose.
     pub speaker: Option<bool>,
+    /// `None` while no picture can go out, such as without a direct path.
+    pub camera: Option<bool>,
+    pub screen: Option<bool>,
     pub seconds: u32,
 }
 

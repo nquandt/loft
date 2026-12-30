@@ -62,6 +62,7 @@ fn one_of_each() -> Vec<Message> {
         Message::Call { call: [8; 16], signal: CallSignal::Answer("v=0".into()) },
         Message::Call { call: [8; 16], signal: CallSignal::Candidate("{}".into()) },
         Message::Call { call: [8; 16], signal: CallSignal::Mic(false) },
+        Message::Call { call: [8; 16], signal: CallSignal::Picture("screen".into()) },
         Message::Call { call: [8; 16], signal: CallSignal::End("declined".into()) },
         Message::FileOffer { room, files: vec![(file, 5), (file, u64::MAX)] },
         Message::FileHave { room, files: vec![file] },

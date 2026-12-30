@@ -386,6 +386,8 @@ fn calls_and_answers(cx: &mut TestAppContext) {
             paused: false,
             they_are_muted: false,
             speaker: Some(true),
+            camera: Some(muted),
+            screen: Some(!muted),
             seconds: 61,
         };
         kim.cx.update(|_, cx| loft_ui::set_call(Some(call), cx));
@@ -397,8 +399,12 @@ fn calls_and_answers(cx: &mut TestAppContext) {
     kim.tap("Decline");
     show(&mut kim, CallPhase::Talking, false);
     kim.tap("Mute");
+    kim.tap("Turn the camera on");
+    kim.tap("Stop sharing the screen");
     show(&mut kim, CallPhase::Talking, true);
     kim.tap("Unmute");
+    kim.tap("Turn the camera off");
+    kim.tap("Share the screen");
     kim.tap("Use the earpiece");
     // On other screens it is a pill, and that leads back.
     kim.sees_no("to the call");
@@ -410,7 +416,18 @@ fn calls_and_answers(cx: &mut TestAppContext) {
     kim.sees("composer");
     kim.sees_no("to the call");
     use CallAction::*;
-    let all = [Answer, HangUp, Mute(true), Mute(false), Speaker(false), HangUp];
+    let all = [
+        Answer,
+        HangUp,
+        Mute(true),
+        Camera(true),
+        Screen(false),
+        Mute(false),
+        Camera(false),
+        Screen(true),
+        Speaker(false),
+        HangUp,
+    ];
     assert_eq!(*done.borrow(), all);
     show(&mut kim, CallPhase::Ended("no answer".into()), false);
     kim.sees_no("Hang up");
@@ -644,7 +661,7 @@ fn a_finger_held_on_a_file_offers_to_delete_it(cx: &mut TestAppContext) {
 #[gpui::test]
 fn notes_are_a_conversation_with_nobody(cx: &mut TestAppContext) {
     let mut kim = Person::new("home", PHONE, cx);
-    kim.tap("row Notes");
+    kim.tap("row Just you");
     kim.sees_no("Call");
     kim.tap("composer");
     kim.write("buy rope");
@@ -655,6 +672,6 @@ fn notes_are_a_conversation_with_nobody(cx: &mut TestAppContext) {
     let after = kim.client.snapshot().notes.clone().unwrap();
     assert_eq!(after.messages.len(), notes.messages.len(), "nobody answers");
     kim.tap("Back");
-    let (notes, other) = (kim.find("row Notes").unwrap(), kim.find("row Kim").unwrap());
+    let (notes, other) = (kim.find("row Just you").unwrap(), kim.find("row Kim").unwrap());
     assert!(notes.top() < other.top(), "the newest is at the top");
 }

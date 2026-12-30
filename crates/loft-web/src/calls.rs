@@ -18,6 +18,8 @@ pub fn act(action: CallAction) {
         CallAction::Answer => host::call("answerCall", ""),
         CallAction::HangUp => host::call("hangUp", ""),
         CallAction::Speaker(on) => host::call("speaker", if on { "yes" } else { "no" }),
+        CallAction::Camera(on) => host::call("camera", if on { "yes" } else { "no" }),
+        CallAction::Screen(on) => host::call("screen", if on { "yes" } else { "no" }),
         CallAction::Mute(on) => host::call("mute", if on { "yes" } else { "no" }),
     };
 }
@@ -78,6 +80,7 @@ fn from_signal(call: &CallId, signal: CallSignal) -> JsValue {
             message("candidate", call, [("candidate", candidate)])
         }
         CallSignal::Mic(on) => message("mic", call, [("on", on.into())]),
+        CallSignal::Picture(shows) => message("picture", call, [("shows", shows.into())]),
         CallSignal::End(reason) => message("end", call, [("reason", reason.into())]),
     }
 }
@@ -97,6 +100,7 @@ fn command(message: &JsValue) -> Option<Command> {
             CallSignal::Candidate(json.into())
         }
         "mic" => CallSignal::Mic(get(message, "on").is_truthy()),
+        "picture" => CallSignal::Picture(text("shows")?),
         "end" => CallSignal::End(text("reason")?),
         _ => return None,
     };
@@ -110,6 +114,7 @@ fn conversation(hex: &str) -> Option<ConversationId> {
 fn shown(state: &JsValue) -> Option<Call> {
     let text = |name| get(state, name).as_string();
     let on = |name| get(state, name).is_truthy();
+    let can = on("canVideo");
     Some(Call {
         conversation: conversation(&text("peer")?)?,
         phase: match text("phase")?.as_str() {
@@ -127,6 +132,9 @@ fn shown(state: &JsValue) -> Option<Call> {
         muted: on("muted"),
         paused: on("micPaused"),
         they_are_muted: !on("peerMic"),
+        // What is on can always be switched off.
+        camera: (can || on("camera")).then(|| on("camera")),
+        screen: (can && host::flag("canShareScreen") || on("screen")).then(|| on("screen")),
         speaker: get(state, "speaker").as_bool(),
         seconds: get(state, "seconds").as_f64().unwrap_or_default() as u32,
     })

@@ -1,6 +1,7 @@
 // Starts the web app, and does for it what only a page can do. The app finds the object `loft`
 // (src/host.rs) and adds its own functions to it: openLink, scanned, wake, askSafe, back, fileChosen, those for calls and, for tests, state.
 import { createCall } from './call.js';
+import { createPictures } from './video.js';
 import { createFiles } from './files.js';
 import { keepUpdated } from './update.js';
 
@@ -118,6 +119,12 @@ function note(side, { kind, candidate }) {
   if (type) paths?.[side].add(`${type}${address.endsWith('.local') ? 'x' : address.includes(':') ? 6 : 4}${protocol.toLowerCase() === 'tcp' ? 't' : ''}`);
 }
 const pathReport = () => paths && Object.entries(paths).map(([name, kinds]) => `${name} ${[...kinds].join(' ') || 'none'}`).join(', ');
+const canShareScreen = !!navigator.mediaDevices?.getDisplayMedia && !matches('(pointer: coarse)');
+const pictures = createPictures({
+  touch: matches('(pointer: coarse)'),
+  canShareScreen,
+  act(name, on) { call[name](on); },
+});
 const call = createCall({
   send(message) {
     note('mine', message);
@@ -128,8 +135,10 @@ const call = createCall({
   iceServers: [{ urls: 'stun:stun.cloudflare.com:3478' }],
   relayOnly: local && query.has('relayOnly'),
   microphone: local ? globalThis.testMicrophone : undefined,
+  onTrouble: pictures.trouble,
   onState(state) {
     calling = state;
+    pictures.show(state, call.pictures());
     if (state.path) paths?.used.add(state.path);
     ringing(state.phase === 'ringing');
     // Later, because a tap in the app may be the cause, and the app is busy with it.
@@ -234,6 +243,9 @@ globalThis.loft = {
   hangUp() { call.hangUp(); },
   mute(text) { call.mute(text === 'yes'); },
   speaker(text) { call.speaker(text === 'yes'); },
+  canShareScreen,
+  camera(text) { call.camera(text === 'yes'); },
+  screen(text) { call.screen(text === 'yes'); },
   callEvent(message) {
     if (message.kind === 'ring') announce(message.name);
     note('theirs', message);

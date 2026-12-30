@@ -131,7 +131,7 @@ async function build() {
   const [glue, code, worker] = [seal('loft.js'), seal('loft_bg.wasm'), seal('worker_bg.wasm')];
   change('host.js', [["'./loft.js'", `'./${glue}'`], ["'loft_bg.wasm'", `'${code}'`]]);
   // The day is for people, the rest names the content. Any change makes a new version.
-  const parts = ['camera.js', 'scan.js', 'scan_bg.wasm', 'host.js', 'update.js', 'call.js', 'files.js', 'relay-audio.js', 'worklet.js', 'index.html', 'sw.js', 'manifest.webmanifest', 'icon-180.png', 'icon-192.png'];
+  const parts = ['camera.js', 'scan.js', 'scan_bg.wasm', 'host.js', 'update.js', 'call.js', 'video.js', 'files.js', 'relay-audio.js', 'worklet.js', 'index.html', 'sw.js', 'manifest.webmanifest', 'icon-180.png', 'icon-192.png'];
   const version = `${new Date().toISOString().slice(0, 10)}-${hash([glue, code, worker, process.env.ORIGIN, ...parts.map((name) => hash(readFileSync(join(fresh, name))))].join()).slice(0, 6)}`;
   const update = seal('update.js');
   const worklet = seal('worklet.js');
@@ -139,13 +139,14 @@ async function build() {
   const relayAudio = seal('relay-audio.js');
   change('call.js', [["'./relay-audio.js'", `'./${relayAudio}'`]]);
   const call = seal('call.js');
+  const video = seal('video.js');
   const files = seal('files.js');
   // The page loads them only when someone scans. The service worker keeps them, so that a page still
   // finds its own after an update of the site.
   const [scan, scanCode] = [seal('scan.js'), seal('scan_bg.wasm')];
   change('camera.js', [["'./scan.js'", `'./${scan}'`], ["'scan_bg.wasm'", `'${scanCode}'`]]);
   const camera = seal('camera.js');
-  change('host.js', [["'./camera.js'", `'./${camera}'`], ["'./call.js'", `'./${call}'`], ["'./update.js'", `'./${update}'`], ["'./files.js'", `'./${files}'`], ['__VERSION__', version]]);
+  change('host.js', [["'./camera.js'", `'./${camera}'`], ["'./call.js'", `'./${call}'`], ["'./video.js'", `'./${video}'`], ["'./update.js'", `'./${update}'`], ["'./files.js'", `'./${files}'`], ['__VERSION__', version]]);
   write('version.json', JSON.stringify({ version }));
   const host = seal('host.js');
   change('index.html', [['src="host.js"', `src="${host}"`]]);

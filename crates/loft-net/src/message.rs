@@ -139,6 +139,8 @@ pub enum CallSignal {
     Candidate(String),
     /// Whether the sender's voice is on.
     Mic(bool),
+    /// What the sender shows: "none", "camera" or "screen". The picture itself is WebRTC.
+    Picture(String),
     /// The reason, such as "declined".
     End(String),
 }
@@ -182,6 +184,7 @@ mod kind {
     pub const CALL_CANDIDATE: u16 = 33;
     pub const CALL_MIC: u16 = 34;
     pub const CALL_END: u16 = 35;
+    pub const CALL_PICTURE: u16 = 36;
     // 40 to 49 are for `direct::Signal`.
     pub const ADD_DEVICE: u16 = 60;
     pub const REMOVED: u16 = 61;
@@ -263,6 +266,7 @@ impl Message {
                 CallSignal::Answer(sdp) => fields(kind::CALL_ANSWER, &(call, sdp)),
                 CallSignal::Candidate(json) => fields(kind::CALL_CANDIDATE, &(call, json)),
                 CallSignal::Mic(on) => fields(kind::CALL_MIC, &(call, on)),
+                CallSignal::Picture(shows) => fields(kind::CALL_PICTURE, &(call, shows)),
                 CallSignal::End(reason) => fields(kind::CALL_END, &(call, reason)),
             },
         }?;
@@ -321,6 +325,7 @@ impl Message {
             kind::CALL_ANSWER => call(rest, CallSignal::Answer)?,
             kind::CALL_CANDIDATE => call(rest, CallSignal::Candidate)?,
             kind::CALL_MIC => call(rest, CallSignal::Mic)?,
+            kind::CALL_PICTURE => call(rest, CallSignal::Picture)?,
             kind::CALL_END => call(rest, CallSignal::End)?,
             kind::FILE_OFFER => {
                 let (room, files) = fields(rest)?;

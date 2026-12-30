@@ -119,6 +119,8 @@ pub fn visit(loft: &mut Loft, scene: &str, window: &mut Window, cx: &mut Context
                     paused: false,
                     they_are_muted: false,
                     speaker: Some(true),
+                    camera: (!calls).then_some(true),
+                    screen: None,
                     seconds: 134,
                 }),
                 cx,
@@ -263,7 +265,7 @@ impl Fake {
         }
         self.snapshot.notes = Some(Arc::new(Conversation {
             id: ConversationId([200; 32]),
-            name: "Notes".into(),
+            name: "Just you".into(),
             notes: true,
             unread: 0,
             here: false,

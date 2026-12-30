@@ -1733,7 +1733,8 @@ impl Core {
                 continue;
             }
             let name = room.chat.name(with).or(self.card_names.get(&with).map(String::as_str));
-            let name = if notes { "Notes" } else { name.unwrap_or("New conversation") }.to_owned();
+            let name =
+                if notes { "Just you" } else { name.unwrap_or("New conversation") }.to_owned();
             let mut unread = 0;
             let messages = room
                 .chat

@@ -1,8 +1,9 @@
-// A voice call with one person. The sound goes over WebRTC if the two browsers reach each other,
+// A call with one person. The sound goes over WebRTC if the two browsers reach each other,
 // and as Opus frames over `sendFrame` while they do not.
 //
 //   const call = createCall({ send, sendFrame, onState, iceServers });
 //   call.start(peer)  call.answer()  call.mute(on)  call.hangUp()     // the first two inside a tap
+//   call.camera(on)  call.flip()  call.screen(on)                // inside a tap; only on a direct path
 //   call.signal(message)  call.frame(bytes)                       // what the peer sent
 //
 // `peer` is any name for the other person. The message `ring` carries it, in both directions.
@@ -18,6 +19,10 @@
 //   peerMic  whether the peer sends its voice
 //   seconds  how long there has been sound
 //   speaker  false on the earpiece of a phone, null where there is no choice
+//   canVideo  whether this side can show a picture now: both know how, and the path is direct
+//   camera, screen  what this side shows, at most one of them
+//   front    whether the camera looks at the person
+//   theirs   what the peer shows: none, camera or screen
 //   reason   why the last call ended, if not by this person: hung up, missed, declined, busy,
 //            no answer, lost, no microphone, failed, and what `send` answers with
 
@@ -38,7 +43,7 @@ const TICK = 100;
 // The highest bit of a frame number: the sender hears nothing on the direct path.
 const DEAF = 0x8000_0000 | 0;
 
-export function createCall({ send, sendFrame, onState = () => {}, iceServers = [], relayOnly = false, limits = {}, microphone = openMicrophone }) {
+export function createCall({ send, sendFrame, onState = () => {}, onTrouble = () => {}, iceServers = [], relayOnly = false, limits = {}, microphone = openMicrophone }) {
   const limit = { ...LIMITS, ...limits };
   let now = null; // the call that is going on
   let reason = null;
@@ -57,6 +62,12 @@ export function createCall({ send, sendFrame, onState = () => {}, iceServers = [
       peerMic: now?.peerMic ?? true,
       seconds: now?.talks ? Math.floor((Date.now() - now.talks) / 1000) : 0,
       speaker: now?.mic && earpiece ? sink === '' : null,
+      canVideo: now?.phase === 'talking' && ready(now) && path(now) === 'direct',
+      camera: now?.picture === 'camera',
+      screen: now?.picture === 'screen',
+      front: now?.front ?? true,
+      theirs: now?.theirs ?? 'none',
+      turn: now?.turn ?? 0, // so a new picture is always news
       reason,
     };
     const text = JSON.stringify(state);
@@ -70,6 +81,7 @@ export function createCall({ send, sendFrame, onState = () => {}, iceServers = [
     now = {
       id, phase, peer, muted: false, micPaused: false, peerMic: true, mic: null, stream: null, pc: null, relay: null,
       offers: false, waiting: [], since: Date.now(), heard: 0, relayed: 0, unheard: 0, noDirect: 0, tried: 0, ticked: Date.now(),
+      picture: 'none', source: null, theirs: 'none', theirVideo: null, video: null, front: true, turn: 0, told: false,
       frames: 0, ticks: 0, packets: 0, arrived: 0, deaf: false,
       // They exist from the start, so a tap can choose their output before there is sound.
       direct: new Audio(), fallback: new Audio(), headset: null, chose: false,
@@ -89,7 +101,7 @@ export function createCall({ send, sendFrame, onState = () => {}, iceServers = [
     clearInterval(call.timer);
     call.pc?.close();
     call.relay?.close();
-    call.stream?.getTracks().forEach((track) => track.stop());
+    for (const stream of [call.stream, call.source]) stream?.getTracks().forEach((track) => track.stop());
     for (const player of [call.direct, call.fallback]) player.pause();
     call.lock?.then((lock) => lock?.release());
     document.removeEventListener('visibilitychange', wake);
@@ -194,6 +206,73 @@ export function createCall({ send, sendFrame, onState = () => {}, iceServers = [
     publish();
   }
 
+  // The picture. An older loft knows nothing of it, and would play it in place of the voice. So
+  // whoever made the call first says what it shows. Then the other side offers a line for both
+  // pictures, once, and after that they come and go without a new offer.
+  const ready = (call) => call.video?.currentDirection === 'sendrecv';
+
+  function tellPicture(call) {
+    if (now !== call) return;
+    // The system can take the camera away for a while.
+    const paused = call.picture === 'camera' && call.source?.getVideoTracks()[0].muted;
+    if (call.told) send({ kind: 'picture', call: call.id, shows: paused ? 'none' : call.picture });
+    publish();
+  }
+
+  function stopPicture(call) {
+    call.source?.getTracks().forEach((track) => { track.onended = track.onmute = track.onunmute = null; track.stop(); });
+    call.source = null;
+    call.picture = 'none';
+    call.turn += 1;
+  }
+
+  function hide(call) {
+    stopPicture(call);
+    call.video?.sender.replaceTrack(null).catch(() => {});
+    tellPicture(call);
+  }
+
+  async function show(kind, front = true) {
+    const call = now;
+    if (!call || !ready(call)) return;
+    // A phone opens only one camera at a time.
+    if (kind === 'camera' && call.source) stopPicture(call);
+    const turn = ++call.turn;
+    let stream;
+    try {
+      stream = await (kind === 'camera' ? openCamera(front) : openScreen());
+    } catch (error) {
+      console.warn(`${kind}:`, error);
+      if (now !== call || turn !== call.turn) return;
+      if (kind === 'camera') hide(call);
+      // Closing the list of screens is an answer, not trouble.
+      if (kind === 'camera') onTrouble('loft cannot use the camera. Check that it is allowed and that no other app has it.');
+      else if (error.name !== 'NotAllowedError' || /system/i.test(error.message)) onTrouble('loft cannot share the screen. Check that this browser may record the screen.');
+      return;
+    }
+    if (now !== call || turn !== call.turn) return stream.getTracks().forEach((track) => track.stop());
+    stopPicture(call);
+    const [track] = stream.getVideoTracks();
+    call.source = stream;
+    call.picture = kind;
+    call.front = front;
+    track.contentHint = kind === 'screen' ? 'detail' : 'motion';
+    track.onended = () => { if (call.source === stream && now === call) hide(call); };
+    if (kind === 'camera') track.onmute = track.onunmute = () => tellPicture(call);
+    try {
+      const { sender } = call.video;
+      await sender.replaceTrack(track);
+      const how = sender.getParameters();
+      for (const it of how.encodings ?? []) it.maxBitrate = kind === 'screen' ? 4_000_000 : 2_500_000;
+      await sender.setParameters(how).catch((error) => console.warn('picture:', error));
+    } catch (error) {
+      console.warn('picture:', error);
+      if (now === call && call.source === stream) { hide(call); onTrouble('The picture did not work.'); }
+      return;
+    }
+    if (call.source === stream) tellPicture(call);
+  }
+
   function connect(call, offers) {
     call.phase = 'connecting';
     call.offers = offers;
@@ -204,7 +283,12 @@ export function createCall({ send, sendFrame, onState = () => {}, iceServers = [
     pc.onicecandidate = ({ candidate }) => {
       if (candidate && now === call) send({ kind: 'candidate', call: call.id, candidate: candidate.toJSON() });
     };
-    pc.ontrack = ({ track }) => { play(call.direct, new MediaStream([track])); };
+    pc.ontrack = ({ track }) => {
+      const stream = new MediaStream([track]);
+      if (track.kind === 'audio') return play(call.direct, stream);
+      call.theirVideo = stream;
+      publish();
+    };
     pc.onconnectionstatechange = () => {
       if (pc.connectionState === 'connected') { call.arrived = Date.now(); call.deaf = false; } else call.noDirect ||= Date.now();
       tick(call);
@@ -239,7 +323,7 @@ export function createCall({ send, sendFrame, onState = () => {}, iceServers = [
   // If only one direction died, the relay frames of the deaf side say so (`DEAF`).
   async function count(call) {
     if (!connected(call)) return;
-    const packets = [...(await call.pc.getStats()).values()].find((it) => it.type === 'inbound-rtp')?.packetsReceived;
+    const packets = [...(await call.pc.getStats()).values()].find((it) => it.type === 'inbound-rtp' && it.kind === 'audio')?.packetsReceived;
     const time = Date.now();
     if (packets !== call.packets || !call.peerMic) call.arrived = time;
     call.packets = packets;
@@ -251,7 +335,10 @@ export function createCall({ send, sendFrame, onState = () => {}, iceServers = [
     if (++call.ticks % 3 === 0) count(call);
     const time = Date.now();
     // The page was asleep. The peer may have ended the call, and it says so if it is asked.
-    if (time - call.ticked > 3_000) tellMic(call);
+    if (time - call.ticked > 3_000) {
+      tellMic(call);
+      tellPicture(call);
+    }
     call.ticked = time;
 
     if (call.phase === 'calling' || call.phase === 'ringing') {
@@ -318,6 +405,11 @@ export function createCall({ send, sendFrame, onState = () => {}, iceServers = [
         return end(missed ? 'missed' : message.reason, null);
       }
       case 'mic': call.peerMic = message.on; return publish();
+      case 'picture':
+        call.theirs = ['camera', 'screen'].includes(message.shows) ? message.shows : 'none';
+        call.told = true;
+        if (call.offers) call.video ??= call.pc.addTransceiver('video', { direction: 'sendrecv' });
+        return publish();
       case 'offer':
         if (call.phase === 'calling') {
           await call.mic;
@@ -326,7 +418,12 @@ export function createCall({ send, sendFrame, onState = () => {}, iceServers = [
         }
         if (!call.pc || call.offers) return;
         await describeRemote(call, 'offer', message.sdp);
-        return describe(call, 'answer');
+        call.video = call.pc.getTransceivers().find((it) => it.receiver.track.kind === 'video') ?? null;
+        if (call.video) call.video.direction = 'sendrecv';
+        await describe(call, 'answer');
+        if (call.told) return publish();
+        call.told = true;
+        return tellPicture(call);
       case 'answer':
         return call.offers ? describeRemote(call, 'answer', message.sdp) : undefined;
       case 'candidate':
@@ -393,6 +490,18 @@ export function createCall({ send, sendFrame, onState = () => {}, iceServers = [
       now.chose = true;
       playOn(now, on ? '' : earpiece);
     },
+    camera(on) {
+      if (!now) return;
+      // Nobody looks at a phone that is at the ear.
+      if (on && ready(now) && earpiece && sink === earpiece && !now.chose) playOn(now, '');
+      if (on) show('camera'); else hide(now);
+    },
+    flip() { if (now?.picture === 'camera') show('camera', !now.front); },
+    screen(on) {
+      if (!now) return;
+      if (on) show('screen'); else hide(now);
+    },
+    pictures() { return { mine: now?.source ?? null, theirs: now?.theirVideo ?? null }; },
     signal(message) {
       queue = queue.then(() => handle(message)).catch((error) => failed(now)(error));
     },
@@ -412,11 +521,13 @@ export function createCall({ send, sendFrame, onState = () => {}, iceServers = [
       const report = await now?.pc?.getStats();
       const stats = report ? [...report.values()] : [];
       const pair = stats.find((it) => it.type === 'candidate-pair' && it.nominated && it.state === 'succeeded');
-      const inbound = stats.find((it) => it.type === 'inbound-rtp');
+      const inbound = stats.find((it) => it.type === 'inbound-rtp' && it.kind === 'audio');
+      const picture = stats.find((it) => it.type === 'inbound-rtp' && it.kind === 'video');
       return {
         connection: now?.pc?.connectionState,
         pair: pair && { local: report.get(pair.localCandidateId)?.candidateType, remote: report.get(pair.remoteCandidateId)?.candidateType, roundTrip: Math.round(pair.currentRoundTripTime * 1000) },
         packets: inbound && { received: inbound.packetsReceived, lost: inbound.packetsLost },
+        picture: picture && { frames: picture.framesDecoded, width: picture.frameWidth, height: picture.frameHeight },
         relay: now?.relay?.stats(),
       };
     },
@@ -428,6 +539,16 @@ function openMicrophone() {
   return navigator.mediaDevices.getUserMedia({
     audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
   });
+}
+
+function openCamera(front) {
+  return navigator.mediaDevices.getUserMedia({
+    video: { facingMode: front ? 'user' : 'environment', width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30, max: 30 } },
+  });
+}
+
+function openScreen() {
+  return navigator.mediaDevices.getDisplayMedia({ video: { frameRate: { max: 30 } }, audio: false });
 }
 
 /** Enough of the call id to drop frames of an earlier call. */

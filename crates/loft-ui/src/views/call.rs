@@ -1,4 +1,4 @@
-//! A voice call. It rings as a card over any screen. Then it lives in the header of its
+//! A call. It rings as a card over any screen. Then it lives in the header of its
 //! conversation, and on other screens in a small pill.
 
 use gpui::{
@@ -38,15 +38,17 @@ impl Call {
             CallPhase::Talking if self.they_are_muted => format!("{time} · Muted there").into(),
             CallPhase::Talking => match self.route {
                 Some(Route::Direct) => format!("{time} · Direct").into(),
-                Some(Route::Relay) => format!("{time} · Relay").into(),
+                // With a camera on, its card says that it is paused.
+                Some(Route::Relay) if self.camera.is_some() => format!("{time} · Relay").into(),
+                Some(Route::Relay) => format!("{time} · Relay, voice only").into(),
                 None => time.into(),
             },
             CallPhase::Ended(why) => ended(why).into(),
         }
     }
 
-    /// Speaker, mute and hang up.
-    pub(crate) fn buttons(&self, size: f32, theme: Theme) -> Vec<Stateful<Div>> {
+    /// Camera, screen, speaker, mute and hang up.
+    pub(crate) fn buttons(&self, size: f32, pictures: bool, theme: Theme) -> Vec<Stateful<Div>> {
         if self.over() || self.phase == CallPhase::Ringing {
             return vec![];
         }
@@ -58,10 +60,18 @@ impl Call {
             let label = if on { "Use the earpiece" } else { "Use the speaker" };
             switch("speaker", label, on, CallAction::Speaker(!on))
         });
+        let camera = self.camera.filter(|_| pictures).map(|on| {
+            let label = if on { "Turn the camera off" } else { "Turn the camera on" };
+            switch("camera", label, on, CallAction::Camera(!on))
+        });
+        let screen = self.screen.filter(|_| pictures).map(|on| {
+            let label = if on { "Stop sharing the screen" } else { "Share the screen" };
+            switch("screen", label, on, CallAction::Screen(!on))
+        });
         let (icon, label) = if self.muted { ("mic-off", "Unmute") } else { ("mic", "Mute") };
         let mute = switch(icon, label, self.muted, CallAction::Mute(!self.muted));
         let end = round("hang-up", "Hang up", size, red(), white(), CallAction::HangUp);
-        speaker.into_iter().chain([mute, end]).collect()
+        [camera, screen, speaker].into_iter().flatten().chain([mute, end]).collect()
     }
 }
 
@@ -155,7 +165,7 @@ impl Loft {
                     .child(parts::avatar(&name, 44.))
                     .child(two_lines(name, &call, 15., theme)),
             )
-            .children(call.buttons(44., theme));
+            .children(call.buttons(44., false, theme));
         Some(pill)
     }
 }

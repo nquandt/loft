@@ -497,7 +497,7 @@ impl ConversationView {
                 .on_click(move |_, _, _| act(CallAction::Start(id)))
         });
         let size = if touch { 42. } else { 32. };
-        let buttons = mine.as_ref().map(|call| call.buttons(size, theme)).unwrap_or_default();
+        let buttons = mine.as_ref().map(|call| call.buttons(size, true, theme)).unwrap_or_default();
         let picture = if touch { 30. } else { 22. };
         let notes = self.conversation.notes;
         let status = match (&mine, here, self.conversation.route) {
@@ -559,7 +559,7 @@ impl ConversationView {
                     )
                     .child(
                         div()
-                            .flex_none()
+                            .map(|d| if touch { d.truncate() } else { d.flex_none() })
                             .text_size(px(if touch { 13. } else { 12. }))
                             .line_height(px(18.))
                             .text_color(color)
