@@ -1,5 +1,9 @@
 //! Pure rules over records: order and permission. No I/O.
 
+mod members;
+
+pub use members::Members;
+
 use std::cmp::Ordering;
 
 use loft_data::{InvitePolicy, Position, Role};

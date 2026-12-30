@@ -1,9 +1,11 @@
 //! Records and IDs that are stored or sent. No I/O.
 
+mod control;
 mod device_list;
 mod entry;
 mod sign;
 
+pub use control::*;
 pub use device_list::*;
 pub use entry::*;
 pub use sign::*;

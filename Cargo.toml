@@ -10,18 +10,49 @@ edition = "2024"
 publish = false
 
 [workspace.dependencies]
+bip39 = { version = "2", default-features = false, features = ["alloc"] }
 blake3 = "1"
+chacha20poly1305 = { version = "0.10", default-features = false, features = ["alloc"] }
+data-encoding = "2"
 ed25519-dalek = { version = "2", features = ["zeroize"] }
 postcard = { version = "1", default-features = false, features = ["alloc"] }
 serde = { version = "1", features = ["derive"] }
+# Official GPUI, main on 2026-12-29. v0.3.0 lacks fixes for phones, emoji and right-to-left text.
+gpui = { git = "https://github.com/zed-industries/gpui", rev = "8033604e6b36262fd4548998ff5d0091d824ff37", default-features = false }
+gpui_platform = { git = "https://github.com/zed-industries/gpui", rev = "8033604e6b36262fd4548998ff5d0091d824ff37", default-features = false }
+gpui_platform_web = { git = "https://github.com/zed-industries/gpui", rev = "8033604e6b36262fd4548998ff5d0091d824ff37", default-features = false }
+getrandom = { version = "0.4", features = ["wasm_js"] }
+iroh = { version = "1.7", default-features = false, features = ["tls-ring"] }
+iroh-relay = { version = "1.7", default-features = false }
+hpke = { version = "0.15", default-features = false, features = ["alloc", "chacha", "x25519", "getrandom"] }
+loft-chat = { path = "crates/loft-chat" }
 loft-client = { path = "crates/loft-client" }
 loft-data = { path = "crates/loft-data" }
 loft-log = { path = "crates/loft-log" }
+loft-net = { path = "crates/loft-net" }
+n0-future = "0.3"
+loft-push = { path = "crates/loft-push" }
+loft-store = { path = "crates/loft-store" }
+loft-ui = { path = "crates/loft-ui" }
+loft-people = { path = "crates/loft-people" }
+loft-rules = { path = "crates/loft-rules" }
+loft-seal = { path = "crates/loft-seal" }
 serde_json = "1"
 tokio = { version = "1", default-features = false, features = ["sync"] }
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
 
 [profile.dev]
 debug = "line-tables-only"
+
+# The web app: small before fast.
+[profile.web]
+inherits = "release"
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = "debuginfo"

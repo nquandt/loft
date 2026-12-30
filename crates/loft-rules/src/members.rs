@@ -1,0 +1,217 @@
+use std::collections::BTreeMap;
+
+use loft_data::{
+    Control, DeviceId, DeviceList, Entry, PersonId, RoomId, SealKey, SignedDeviceList,
+};
+
+/// Who belongs to a room, read from its entries. Feed it each entry in the order of the log.
+///
+/// Only additions of devices exist so far. The result does not depend on the order in which
+/// unrelated entries arrive, because the devices of all valid lists count.
+#[derive(Clone, Debug, Default)]
+pub struct Members {
+    people: BTreeMap<PersonId, Member>,
+}
+
+#[derive(Clone, Debug)]
+struct Member {
+    newest: DeviceList,
+    signed: SignedDeviceList,
+    devices: BTreeMap<DeviceId, SealKey>,
+}
+
+impl Members {
+    /// Whether the entry is allowed. If it is, its change is applied.
+    pub fn allow(&mut self, entry: &Entry) -> bool {
+        let header = entry.header();
+        let control = Control::from_body(&header.body);
+        if self.people.is_empty() {
+            let Some(Control::Create(create)) = control else { return false };
+            let lists: Option<Vec<_>> =
+                create.members.iter().map(|m| Some((m.open()?, m.clone()))).collect();
+            let Some(lists) = lists else { return false };
+            let right_id = match lists.as_slice() {
+                [(me, _)] => header.room == RoomId::own(me.person),
+                [(a, _), (b, _)] => a.person != b.person && Some(header.room) == create.room(),
+                _ => false,
+            };
+            let by_member = lists.iter().any(|(list, _)| list.contains(header.device));
+            if !right_id || !by_member || header.seq != 0 || !header.after.is_empty() {
+                return false;
+            }
+            for (list, signed) in lists {
+                self.people.insert(list.person, Member::new(list, signed));
+            }
+            return true;
+        }
+        match control {
+            Some(Control::Create(_)) => false,
+            Some(Control::Devices(signed)) => {
+                let Some(list) = signed.open() else { return false };
+                let author_ok =
+                    list.contains(header.device) || self.person_of(header.device).is_some();
+                author_ok && self.learn(list, signed)
+            }
+            _ => self.person_of(header.device).is_some(),
+        }
+    }
+
+    /// `false` if the person is not a member or the list does not fit.
+    fn learn(&mut self, list: DeviceList, signed: SignedDeviceList) -> bool {
+        let Some(member) = self.people.get_mut(&list.person) else { return false };
+        if list.recovery != member.newest.recovery {
+            return false;
+        }
+        member.devices.extend(list.devices.iter().map(|d| (d.device, d.seal_key)));
+        if list.number > member.newest.number {
+            (member.newest, member.signed) = (list, signed);
+        }
+        true
+    }
+
+    pub fn person_of(&self, device: DeviceId) -> Option<PersonId> {
+        self.people.iter().find(|(_, m)| m.devices.contains_key(&device)).map(|(id, _)| *id)
+    }
+
+    pub fn people(&self) -> impl Iterator<Item = PersonId> + '_ {
+        self.people.keys().copied()
+    }
+
+    pub fn contains(&self, person: PersonId) -> bool {
+        self.people.contains_key(&person)
+    }
+
+    pub fn devices(&self, person: PersonId) -> impl Iterator<Item = DeviceId> + '_ {
+        self.people.get(&person).into_iter().flat_map(|m| m.devices.keys().copied())
+    }
+
+    pub fn list(&self, person: PersonId) -> Option<(&DeviceList, &SignedDeviceList)> {
+        self.people.get(&person).map(|m| (&m.newest, &m.signed))
+    }
+
+    /// Everyone to whom a new room key must be sealed.
+    pub fn seal_keys(&self) -> Vec<SealKey> {
+        let mut keys: Vec<_> = self
+            .people
+            .values()
+            .flat_map(|m| m.devices.values().copied().chain([m.newest.recovery]))
+            .collect();
+        keys.sort();
+        keys.dedup();
+        keys
+    }
+}
+
+impl Member {
+    fn new(list: DeviceList, signed: SignedDeviceList) -> Self {
+        let devices = list.devices.iter().map(|d| (d.device, d.seal_key)).collect();
+        Self { newest: list, signed, devices }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use loft_data::{Body, Create, Header, ListedDevice, SecretKey};
+
+    use super::*;
+
+    fn key(n: u8) -> SecretKey {
+        SecretKey::from_seed([n; 32])
+    }
+
+    fn list(person: u8, number: u64, devices: &[u8]) -> SignedDeviceList {
+        let devices = devices
+            .iter()
+            .map(|n| ListedDevice {
+                device: key(*n).device(),
+                seal_key: SealKey([*n; 32]),
+                label: String::new(),
+            })
+            .collect();
+        let list = DeviceList {
+            person: key(person).person(),
+            number,
+            recovery: SealKey([person; 32]),
+            devices,
+            removed: vec![],
+        };
+        list.sign(&key(person)).unwrap()
+    }
+
+    fn entry(device: u8, room: RoomId, seq: u64, body: Body) -> Entry {
+        let previous = (seq > 0).then_some(loft_data::RecordHash([0; 32]));
+        Header {
+            room,
+            device: key(device).device(),
+            seq,
+            previous,
+            after: vec![],
+            clock: seq,
+            at_ms: 0,
+            body,
+        }
+        .sign(&key(device))
+        .unwrap()
+    }
+
+    fn control(device: u8, room: RoomId, seq: u64, control: Control) -> Entry {
+        entry(device, room, seq, control.to_body().unwrap())
+    }
+
+    fn text() -> Body {
+        Body { kind: Body::SEALED, data: vec![] }
+    }
+
+    /// Person 101 with device 1, person 102 with device 2.
+    fn talk() -> (RoomId, Members) {
+        let create =
+            Create { random: [0; 32], members: vec![list(101, 1, &[1]), list(102, 1, &[2])] };
+        let room = create.room().unwrap();
+        let mut members = Members::default();
+        assert!(members.allow(&control(1, room, 0, Control::Create(create))));
+        (room, members)
+    }
+
+    #[test]
+    fn only_members_write_and_there_is_one_beginning() {
+        let (room, mut members) = talk();
+        assert!(members.allow(&entry(2, room, 0, text())));
+        assert!(!members.allow(&entry(3, room, 0, text())));
+        let again =
+            Create { random: [0; 32], members: vec![list(101, 1, &[1]), list(102, 1, &[2])] };
+        assert!(!members.allow(&control(1, room, 1, Control::Create(again))));
+        assert_eq!(members.seal_keys().len(), 4);
+    }
+
+    #[test]
+    fn a_new_device_must_bring_a_list_from_its_person_first() {
+        let (room, mut members) = talk();
+        assert!(!members.allow(&entry(3, room, 0, text())));
+        assert!(!members.allow(&control(3, room, 0, Control::Devices(list(103, 2, &[3])))));
+        assert!(members.allow(&control(3, room, 0, Control::Devices(list(102, 2, &[2, 3])))));
+        assert!(members.allow(&entry(3, room, 1, text())));
+        assert_eq!(members.person_of(key(3).device()), Some(key(102).person()));
+    }
+
+    #[test]
+    fn a_room_id_belongs_to_its_members() {
+        let create =
+            Create { random: [0; 32], members: vec![list(101, 1, &[1]), list(102, 1, &[2])] };
+        let mut forged = create.clone();
+        forged.members[1] = list(103, 1, &[3]);
+        let room = create.room().unwrap();
+        assert!(!Members::default().allow(&control(1, room, 0, Control::Create(forged))));
+        assert!(!Members::default().allow(&control(3, room, 0, Control::Create(create))));
+        assert!(!Members::default().allow(&entry(1, room, 0, text())));
+
+        let own = Create { random: [0; 32], members: vec![list(101, 1, &[1])] };
+        let mine = RoomId::own(key(101).person());
+        assert!(Members::default().allow(&control(1, mine, 0, Control::Create(own.clone()))));
+        assert!(!Members::default().allow(&control(
+            1,
+            RoomId::own(key(102).person()),
+            0,
+            Control::Create(own)
+        )));
+    }
+}
