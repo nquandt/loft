@@ -16,6 +16,8 @@ const OPEN: Duration = Duration::from_secs(20);
 const GOOD: Duration = Duration::from_secs(30);
 /// Between the starts of two attempts, whatever the peer asks for.
 const APART: Duration = Duration::from_secs(3);
+/// An honest peer makes its offers further apart. Each one costs sockets and a new key here.
+const TOO_SOON: Duration = Duration::from_secs(1);
 /// Before the next attempt, longer after each failure in a row. Where no direct path exists, trying
 /// only costs battery.
 const RETRY: [Duration; 6] = [
@@ -42,10 +44,12 @@ struct Negotiation {
     /// One side alone makes the offers, so they never cross.
     offers: bool,
     allowed: bool,
-    /// The peer knows direct paths and allows them.
+    /// The peer allows a direct path, and iroh alone finds none.
     ready: bool,
     number: u32,
     attempt: Option<Attempt>,
+    /// When the last one began.
+    began: Option<Instant>,
     /// In a row.
     failures: usize,
     /// When the next attempt starts. Only on the side that makes the offers.
@@ -53,7 +57,7 @@ struct Negotiation {
 }
 
 /// Opens a channel to one connected device, and again after it died, until the connection ends.
-/// Does nothing on a program without WebRTC.
+/// Does nothing in a program without WebRTC.
 pub async fn negotiate(
     conn: endpoint::Connection,
     device: DeviceId,
@@ -72,6 +76,7 @@ pub async fn negotiate(
         ready: false,
         number: 0,
         attempt: None,
+        began: None,
         failures: 0,
         next: Instant::now(),
     };
@@ -110,12 +115,16 @@ impl Negotiation {
         self.shared.order(Order::Say(signal));
     }
 
+    fn ready(&self) {
+        self.say(Signal::Ready { native: Rtc::NATIVE });
+    }
+
     fn allow(&mut self, allowed: bool) {
         if std::mem::replace(&mut self.allowed, allowed) == allowed {
             return;
         }
         match (allowed, &self.attempt) {
-            (true, _) => self.say(Signal::Ready),
+            (true, _) => self.ready(),
             // The writer goes back to the relay, and that ends the attempt.
             (false, Some(attempt)) if attempt.open => attempt.lane.close(),
             (false, Some(_)) => self.over(),
@@ -137,7 +146,7 @@ impl Negotiation {
             Some(_) => {}
             None if self.offers => self.soon(),
             // Asks the other side to try.
-            None if self.allowed => self.say(Signal::Ready),
+            None if self.allowed => self.ready(),
             None => {}
         }
     }
@@ -149,6 +158,7 @@ impl Negotiation {
     fn begin(&mut self, number: u32) -> Option<&Attempt> {
         self.number = number;
         self.attempt = None;
+        self.began = Some(Instant::now());
         let (lane, packets) = Lane::new(number);
         let rtc = Rtc::new(lane.clone(), packets, self.shared.clone())?;
         self.shared.set_lane(lane.clone());
@@ -208,13 +218,20 @@ impl Negotiation {
         }
     }
 
+    fn is_too_soon(&self) -> bool {
+        self.began.is_some_and(|began| began.elapsed() < TOO_SOON)
+    }
+
     async fn signal(&mut self, signal: Signal) {
         match signal {
             // After a reconnect, the caller may need a moment to know the person again. Without an
             // answer, the peer would wait until the attempt is too old.
             Signal::Offer(number, _) if !self.allowed => self.say(Signal::End(number)),
-            Signal::Ready => {
-                self.ready = true;
+            Signal::Offer(number, _) if self.is_too_soon() && !self.offers => {
+                self.say(Signal::End(number));
+            }
+            Signal::Ready { native } => {
+                self.ready = !(native && Rtc::NATIVE);
                 if self.number > 0 {
                     self.soon();
                 }

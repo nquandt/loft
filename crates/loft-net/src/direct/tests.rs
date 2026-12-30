@@ -263,7 +263,8 @@ fn what_is_repeated_must_fit() {
 #[test]
 fn signals_survive_the_wire() {
     let signals = [
-        Signal::Ready,
+        Signal::Ready { native: false },
+        Signal::Ready { native: true },
         Signal::Offer(1, "o".into()),
         Signal::Answer(2, "a".into()),
         Signal::Candidate(3, "{}".into()),
@@ -278,6 +279,8 @@ fn signals_survive_the_wire() {
         // An older version skips it.
         assert!(matches!(Message::decode(&frame), Ok(None)));
     }
+    // As the first web apps say it.
+    assert_eq!(Signal::Ready { native: false }.encode(), [40]);
     assert!(matches!(Signal::decode(&[49]), Ok(Some(Signal::Unknown))));
     assert!(matches!(Signal::decode(&numbered(1, 1).encode().unwrap()), Ok(None)));
 }

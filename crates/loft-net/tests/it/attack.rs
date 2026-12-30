@@ -14,18 +14,18 @@ use crate::kit::*;
 
 const PROTOCOL_ERROR: u32 = 2;
 
-struct Raw {
+pub struct Raw {
     endpoint: Endpoint,
-    seed: u8,
+    pub seed: u8,
 }
 
-struct RawConn {
+pub struct RawConn {
     conn: Quic,
     send: SendStream,
     recv: RecvStream,
 }
 
-struct Lie<'a> {
+pub struct Lie<'a> {
     key: SecretKey,
     role: &'a [u8],
     version: &'a [u8],
@@ -34,7 +34,7 @@ struct Lie<'a> {
 }
 
 impl Raw {
-    async fn start(seed: u8) -> Self {
+    pub async fn start(seed: u8) -> Self {
         let endpoint = Endpoint::builder(presets::Minimal)
             .secret_key(IrohKey::from_bytes(&[seed; 32]))
             .alpns(vec![ALPN.to_vec()])
@@ -44,7 +44,7 @@ impl Raw {
         Self { endpoint, seed }
     }
 
-    async fn dial(&self, net: &Net) -> RawConn {
+    pub async fn dial(&self, net: &Net) -> RawConn {
         let address = address(net).await;
         let id = EndpointId::from_bytes(&address.connection_key.0).unwrap();
         let direct = address.direct.into_iter().map(TransportAddr::Ip);
@@ -54,7 +54,7 @@ impl Raw {
         RawConn { conn, send, recv }
     }
 
-    fn truth(&self) -> Lie<'static> {
+    pub fn truth(&self) -> Lie<'static> {
         let key = device_key(self.seed);
         Lie { key, role: b"d", version: b"loft/1", session: None, dialer: None }
     }
@@ -67,7 +67,7 @@ impl RawConn {
         session
     }
 
-    fn hello(&self, raw: &Raw, lie: Lie) -> Vec<u8> {
+    pub fn hello(&self, raw: &Raw, lie: Lie) -> Vec<u8> {
         let dialer = lie.dialer.unwrap_or(connection_key(raw.seed).public()).0;
         let accepter = *self.conn.remote_id().as_bytes();
         let (instance, session) = ([9u8; 16], lie.session.unwrap_or(self.session()));
@@ -77,13 +77,13 @@ impl RawConn {
         postcard::to_allocvec(&(device, instance, sig)).unwrap()
     }
 
-    async fn write(&mut self, frame: &[u8]) {
+    pub async fn write(&mut self, frame: &[u8]) {
         let len = u32::try_from(frame.len()).unwrap().to_be_bytes();
         // The other side may be gone already; the test looks at the reason.
         let _ = self.send.write_all(&[&len[..], frame].concat()).await;
     }
 
-    async fn read(&mut self) -> Vec<u8> {
+    pub async fn read(&mut self) -> Vec<u8> {
         let mut len = [0; 4];
         self.recv.read_exact(&mut len).await.unwrap();
         let mut frame = vec![0; u32::from_be_bytes(len) as usize];
@@ -100,7 +100,7 @@ impl RawConn {
 }
 
 /// The victim has the smaller key, so it makes the choice and the attacker only listens.
-async fn victim_and_attacker() -> (Net, Events, Raw) {
+pub async fn victim_and_attacker() -> (Net, Events, Raw) {
     let (victim, attacker) = ordered(1, 2);
     let (net, events) = local(victim).await;
     (net, events, Raw::start(attacker).await)
@@ -116,7 +116,7 @@ async fn assert_refused(lie: impl FnOnce(&Raw, &RawConn) -> Vec<u8>) {
     assert!(events.next().await.is_none(), "the caller saw the peer");
 }
 
-async fn greeted(raw: &Raw, net: &Net, events: &mut Events) -> (RawConn, Connection) {
+pub async fn greeted(raw: &Raw, net: &Net, events: &mut Events) -> (RawConn, Connection) {
     let mut conn = raw.dial(net).await;
     let hello = conn.hello(raw, raw.truth());
     conn.write(&hello).await;
