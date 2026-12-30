@@ -1,6 +1,10 @@
 //! The attic: an always-on peer that keeps logs which it cannot read. Plain logic, like the
 //! client's core: the caller carries out the `Effects`.
 
+mod run;
+
+pub use run::{Options, run};
+
 use std::collections::{BTreeMap, HashMap};
 
 use loft_data::{
@@ -158,6 +162,11 @@ impl Attic {
 
     pub fn connection_secret(&self) -> ConnectionSecret {
         ConnectionSecret::from_seed(self.keys.connection)
+    }
+
+    /// The connection key as hex. It is public: apps need it to find the attic.
+    pub fn public_id(&self) -> String {
+        self.connection_secret().public().0.iter().map(|b| format!("{b:02x}")).collect()
     }
 
     /// The link that makes someone the owner. `None` once there is one.

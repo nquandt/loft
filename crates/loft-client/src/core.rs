@@ -842,7 +842,9 @@ impl Core {
                 if stored {
                     self.read_mail(from, address);
                 } else {
-                    self.problem = Some("The attic has no space for this invite. Please try again later.".into());
+                    self.problem = Some(
+                        "The attic has no space for this invite. Please try again later.".into(),
+                    );
                 }
             }
             Wire::Claimed { accepted } => {

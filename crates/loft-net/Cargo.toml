@@ -1,0 +1,32 @@
+[package]
+name = "loft-net"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+getrandom.workspace = true
+iroh.workspace = true
+loft-data.workspace = true
+loft-log.workspace = true
+n0-future.workspace = true
+postcard.workspace = true
+serde.workspace = true
+tokio.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+iroh-relay = { workspace = true, features = ["server"] }
+serde_json.workspace = true
+tokio = { workspace = true, features = ["io-util", "macros", "net", "process", "rt-multi-thread"] }
+
+[target.'cfg(target_arch = "wasm32")'.dev-dependencies]
+wasm-bindgen.workspace = true
+wasm-bindgen-futures.workspace = true
+
+# The page of the browser test.
+[[example]]
+name = "browser"
+crate-type = ["cdylib"]

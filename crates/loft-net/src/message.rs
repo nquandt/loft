@@ -1,0 +1,211 @@
+use std::fmt;
+
+use loft_data::{RoomId, SignedDeviceList, SignedEntry};
+use loft_log::Have;
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+
+use crate::{Peer, wire::MAX_FRAME};
+
+/// What two devices say to each other after the Hello.
+///
+/// On the wire a message is its kind as a number, then its fields. A reader skips kinds that it
+/// does not know and ignores bytes after the last field that it knows. So a newer version can
+/// add kinds, and can add fields at the end.
+#[derive(Clone, Debug)]
+pub enum Message {
+    /// The devices of the sender's person. It is not checked here.
+    Introduce {
+        devices: SignedDeviceList,
+    },
+    /// What the sender has stored. It also confirms delivery.
+    Have {
+        rooms: Vec<(RoomId, Have)>,
+    },
+    /// Oldest first. `Message::entries` makes batches of a good size.
+    Entries {
+        room: RoomId,
+        entries: Vec<SignedEntry>,
+    },
+    /// From the attic: what at least one device of the other members has stored. So "delivered"
+    /// works for people who are never online together.
+    Receipts {
+        room: RoomId,
+        stored: Have,
+    },
+    MailboxAppend {
+        address: MailboxAddress,
+        blob: Vec<u8>,
+    },
+    /// The mailbox has limits, so the sender must learn whether the blob is stored.
+    MailboxAppended {
+        address: MailboxAddress,
+        stored: bool,
+    },
+    /// Asks for the blobs from number `from` on.
+    MailboxRead {
+        address: MailboxAddress,
+        from: u32,
+    },
+    /// Blobs from number `from` on, as many as fit in one message. None: there are no more.
+    MailboxBlobs {
+        address: MailboxAddress,
+        from: u32,
+        blobs: Vec<Vec<u8>>,
+    },
+    /// Asks to become the owner of the attic.
+    Claim {
+        secret: ClaimSecret,
+    },
+    Claimed {
+        accepted: bool,
+    },
+    /// Where to send a Web Push for this device. `None` ends it.
+    PushSubscription(Option<PushSubscription>),
+    /// Devices that share a room with the receiver. These are hints: only a Hello proves which
+    /// device a key belongs to.
+    SharePeers {
+        peers: Vec<Peer>,
+    },
+}
+
+/// Who knows the address may read the mailbox and append to it.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct MailboxAddress(pub [u8; 32]);
+
+/// The one-time secret from the claim link of an attic. No `PartialEq`, because a plain
+/// comparison leaks the secret through its duration.
+#[derive(Clone, Copy, Serialize, Deserialize)]
+pub struct ClaimSecret(pub [u8; 32]);
+
+/// What the browser returns from `pushManager.subscribe`, and the key to push with.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PushSubscription {
+    pub endpoint: String,
+    pub p256dh: Vec<u8>,
+    pub auth: Vec<u8>,
+    /// Each device makes its own VAPID pair. The attic signs the pushes for it with this half.
+    pub vapid_private: Vec<u8>,
+}
+
+mod kind {
+    pub const HAVE: u16 = 1;
+    pub const ENTRIES: u16 = 2;
+    pub const INTRODUCE: u16 = 3;
+    pub const RECEIPTS: u16 = 4;
+    pub const MAILBOX_APPEND: u16 = 10;
+    pub const MAILBOX_APPENDED: u16 = 11;
+    pub const MAILBOX_READ: u16 = 12;
+    pub const MAILBOX_BLOBS: u16 = 13;
+    pub const CLAIM: u16 = 14;
+    pub const CLAIMED: u16 = 15;
+    pub const PUSH_SUBSCRIPTION: u16 = 16;
+    pub const SHARE_PEERS: u16 = 20;
+}
+
+/// Known kind, but the fields do not decode.
+#[derive(Debug)]
+pub(crate) struct Malformed;
+
+/// Large enough for the largest entry, small enough that live entries do not wait long.
+const BATCH: usize = 512 * 1024;
+
+impl Message {
+    /// Splits entries into messages that are not too large, in the same order.
+    pub fn entries(
+        room: RoomId,
+        entries: impl IntoIterator<Item = SignedEntry>,
+    ) -> impl Iterator<Item = Message> {
+        let mut entries = entries.into_iter().peekable();
+        std::iter::from_fn(move || {
+            let mut batch = Vec::new();
+            let mut size = 0;
+            while let Some(next) = entries.peek() {
+                size += postcard::experimental::serialized_size(next).unwrap_or(BATCH);
+                if size > BATCH && !batch.is_empty() {
+                    break;
+                }
+                batch.extend(entries.next());
+            }
+            (!batch.is_empty()).then_some(Message::Entries { room, entries: batch })
+        })
+    }
+
+    /// `None` if the message is larger than 1 MiB.
+    pub(crate) fn encode(&self) -> Option<Vec<u8>> {
+        fn fields(kind: u16, fields: &impl Serialize) -> Option<Vec<u8>> {
+            let bytes = postcard::to_allocvec(&kind).ok()?;
+            postcard::to_extend(fields, bytes).ok()
+        }
+        let bytes = match self {
+            Self::Introduce { devices } => fields(kind::INTRODUCE, devices),
+            Self::Have { rooms } => fields(kind::HAVE, rooms),
+            Self::Entries { room, entries } => fields(kind::ENTRIES, &(room, entries)),
+            Self::Receipts { room, stored } => fields(kind::RECEIPTS, &(room, stored)),
+            Self::MailboxAppend { address, blob } => fields(kind::MAILBOX_APPEND, &(address, blob)),
+            Self::MailboxAppended { address, stored } => {
+                fields(kind::MAILBOX_APPENDED, &(address, stored))
+            }
+            Self::MailboxRead { address, from } => fields(kind::MAILBOX_READ, &(address, from)),
+            Self::MailboxBlobs { address, from, blobs } => {
+                fields(kind::MAILBOX_BLOBS, &(address, from, blobs))
+            }
+            Self::Claim { secret } => fields(kind::CLAIM, secret),
+            Self::Claimed { accepted } => fields(kind::CLAIMED, accepted),
+            Self::PushSubscription(subscription) => fields(kind::PUSH_SUBSCRIPTION, subscription),
+            Self::SharePeers { peers } => fields(kind::SHARE_PEERS, peers),
+        }?;
+        (bytes.len() <= MAX_FRAME).then_some(bytes)
+    }
+
+    /// `Ok(None)` for an unknown kind.
+    pub(crate) fn decode(bytes: &[u8]) -> Result<Option<Self>, Malformed> {
+        fn fields<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, Malformed> {
+            postcard::from_bytes(bytes).map_err(|_| Malformed)
+        }
+        let (kind, rest) = postcard::take_from_bytes::<u16>(bytes).map_err(|_| Malformed)?;
+        Ok(Some(match kind {
+            kind::INTRODUCE => Self::Introduce { devices: fields(rest)? },
+            kind::HAVE => Self::Have { rooms: fields(rest)? },
+            kind::ENTRIES => {
+                let (room, entries) = fields(rest)?;
+                Self::Entries { room, entries }
+            }
+            kind::RECEIPTS => {
+                let (room, stored) = fields(rest)?;
+                Self::Receipts { room, stored }
+            }
+            kind::MAILBOX_APPEND => {
+                let (address, blob) = fields(rest)?;
+                Self::MailboxAppend { address, blob }
+            }
+            kind::MAILBOX_APPENDED => {
+                let (address, stored) = fields(rest)?;
+                Self::MailboxAppended { address, stored }
+            }
+            kind::MAILBOX_READ => {
+                let (address, from) = fields(rest)?;
+                Self::MailboxRead { address, from }
+            }
+            kind::MAILBOX_BLOBS => {
+                let (address, from, blobs) = fields(rest)?;
+                Self::MailboxBlobs { address, from, blobs }
+            }
+            kind::CLAIM => Self::Claim { secret: fields(rest)? },
+            kind::CLAIMED => Self::Claimed { accepted: fields(rest)? },
+            kind::PUSH_SUBSCRIPTION => Self::PushSubscription(fields(rest)?),
+            kind::SHARE_PEERS => Self::SharePeers { peers: fields(rest)? },
+            _ => return Ok(None),
+        }))
+    }
+}
+
+macro_rules! hidden_debug {
+    ($($name:ident),*) => {$(
+        impl fmt::Debug for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str(concat!(stringify!($name), "(hidden)"))
+            }
+        }
+    )*};
+}
+hidden_debug!(MailboxAddress, ClaimSecret, PushSubscription);

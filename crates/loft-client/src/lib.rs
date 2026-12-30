@@ -5,7 +5,9 @@ mod core;
 mod push;
 mod room;
 mod rows;
+mod run;
 
 pub use api::*;
 pub use core::{Config, Core, Effects};
 pub use push::{Notice, read_push};
+pub use run::{Failure, run};

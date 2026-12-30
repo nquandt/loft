@@ -16,6 +16,8 @@ loft-net.workspace = true
 loft-people.workspace = true
 loft-rules.workspace = true
 loft-seal.workspace = true
+loft-store.workspace = true
+n0-future.workspace = true
 postcard.workspace = true
 serde.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["macros"] }

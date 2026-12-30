@@ -1,3 +1,4 @@
+mod real;
 mod world;
 
 use loft_client::{Command, Content, Delivery, InviteState, Stage, read_push};
@@ -282,11 +283,14 @@ fn chaos_loses_nothing() {
         w.meet(0, 1);
         w.direct = seed % 2 == 0;
         w.add_client();
-        w.tell_only(2, Command::AddThisDevice {
-            words,
-            attic_link: Some(attic_link(&w)),
-            device_label: "desk".into(),
-        });
+        w.tell_only(
+            2,
+            Command::AddThisDevice {
+                words,
+                attic_link: Some(attic_link(&w)),
+                device_label: "desk".into(),
+            },
+        );
         let mut state = seed;
         let mut random = |n: u64| {
             state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
@@ -332,8 +336,17 @@ fn chaos_loses_nothing() {
             let texts = w.texts(i);
             assert_eq!(texts.len(), said, "seed {seed}, client {i}");
             assert_eq!(texts, w.texts(0), "seed {seed}, client {i}");
-            assert!(texts.iter().all(|t| t.starts_with("Text")), "seed {seed}, client {i}: {texts:?}");
-            assert!(w.talk(i).messages.iter().all(|m| !m.mine || m.delivery == Some(Delivery::Delivered)), "seed {seed}, client {i}");
+            assert!(
+                texts.iter().all(|t| t.starts_with("Text")),
+                "seed {seed}, client {i}: {texts:?}"
+            );
+            assert!(
+                w.talk(i)
+                    .messages
+                    .iter()
+                    .all(|m| !m.mine || m.delivery == Some(Delivery::Delivered)),
+                "seed {seed}, client {i}"
+            );
         }
     }
     assert!(joined_runs * 2 > seeds, "only {joined_runs} new devices got in");
