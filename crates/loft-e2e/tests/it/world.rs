@@ -4,8 +4,8 @@ use std::collections::{BTreeMap, VecDeque};
 
 use loft_attic::{Attic, Push};
 use loft_client::{
-    Bytes, CallEvent, Command, Config, Content, Conversation, Core, File, InviteState, MessageId,
-    NewFile, Picture, SendingId, Snapshot, Stage,
+    Bytes, CallEvent, Command, Config, Content, Conversation, ConversationId, Core, File,
+    InviteState, MessageId, NewFile, Picture, SendingId, Snapshot, Stage,
 };
 use loft_data::DeviceId;
 use loft_files::chunk_key;
@@ -380,6 +380,18 @@ impl World {
     /// Chooses a file, without reading it. Only the World knows its bytes.
     pub fn choose(&mut self, i: usize, id: u64, name: &str, picture: bool, size: usize) {
         let conversation = self.talk(i).id;
+        self.choose_for(i, conversation, id, name, picture, size);
+    }
+
+    pub fn choose_for(
+        &mut self,
+        i: usize,
+        conversation: ConversationId,
+        id: u64,
+        name: &str,
+        picture: bool,
+        size: usize,
+    ) {
         let picture =
             picture.then(|| Picture { width: 40, height: 30, preview: vec![1, 2].into() });
         let kind = if picture.is_some() { "image/jpeg" } else { "application/pdf" };

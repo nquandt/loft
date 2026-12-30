@@ -687,7 +687,13 @@ impl Core {
     /// What the sender should know about the way of the file, beyond that of the message.
     fn file_out(&self, file: FileId, known: &Known) -> Option<FileOut> {
         let room = self.rooms.get(&known.room).filter(|_| known.mine)?;
-        let theirs = |device: &DeviceId| room.members.person_of(*device) == room.with;
+        // Notes go to the other devices of the same person, if there are any.
+        let me = self.me.as_ref()?;
+        let with = room.with.unwrap_or(me.person);
+        if room.with.is_none() && room.members.devices(me.person).count() < 2 {
+            return None;
+        }
+        let theirs = |device: &DeviceId| room.members.person_of(*device) == Some(with);
         let part = self.files.serving.iter().filter(|((f, to), _)| *f == file && theirs(to));
         if let Some((_, (percent, _))) = part.max_by_key(|(_, (percent, _))| *percent) {
             return Some(FileOut::Going(*percent));
@@ -698,7 +704,7 @@ impl Core {
         if holders.is_some_and(|holders| holders.iter().any(safe)) {
             return None;
         }
-        let mut here = self.peers.iter().filter(|(_, p)| p.person == room.with).peekable();
+        let mut here = self.peers.iter().filter(|(_, p)| p.person == Some(with)).peekable();
         if here.peek().is_none() {
             return Some(FileOut::WhenBothHere);
         }

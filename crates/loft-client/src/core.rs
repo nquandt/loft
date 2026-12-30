@@ -220,13 +220,17 @@ impl Core {
         self.rooms.insert(own, Room::new(own, me, None));
         self.replay(own, stored.remove(&own).unwrap_or_default());
         self.apply_own();
+        self.load_marks(own, map);
         for (id, entries) in stored {
             self.replay(id, entries);
-            let marks =
-                map.get(&rows::key(rows::MARKS, &id.0)).and_then(|v| rows::decode::<Marks>(v));
-            if let (Some(room), Some(marks)) = (self.rooms.get_mut(&id), marks) {
-                room.marks = marks;
-            }
+            self.load_marks(id, map);
+        }
+    }
+
+    fn load_marks(&mut self, id: RoomId, map: &BTreeMap<Vec<u8>, Vec<u8>>) {
+        let marks = map.get(&rows::key(rows::MARKS, &id.0)).and_then(|v| rows::decode::<Marks>(v));
+        if let (Some(room), Some(marks)) = (self.rooms.get_mut(&id), marks) {
+            room.marks = marks;
         }
     }
 
@@ -673,6 +677,9 @@ impl Core {
 
     pub(crate) fn say(&mut self, id: RoomId, payload: &Payload) {
         let Some(plain) = payload.to_bytes() else { return };
+        if self.rooms.get(&id).is_some_and(|room| room.with.is_none()) {
+            return self.tell_own(&Own::Note(plain));
+        }
         self.write_sealed(id, &plain);
     }
 
@@ -943,6 +950,8 @@ impl Core {
                         self.offer_room(room);
                     }
                 }
+                // The room keeps these itself.
+                Own::Note(_) => {}
                 Own::Read { room, have } => {
                     if let Some(r) = self.rooms.get_mut(&room)
                         && r.read.merge(&have)
@@ -1019,8 +1028,14 @@ impl Core {
     pub fn disconnected(&mut self, device: DeviceId) {
         self.files_disconnected(device);
         if let Some(person) = self.peers.remove(&device).and_then(|p| p.person) {
-            self.dirty.extend(self.rooms.values().filter(|r| r.with == Some(person)).map(Room::id));
+            self.dirty.extend(self.rooms_with(person));
         }
+    }
+
+    /// The conversation with this person. With oneself those are the notes.
+    fn rooms_with(&self, person: PersonId) -> Vec<RoomId> {
+        let me = self.me.as_ref().map(|me| me.person);
+        self.rooms.values().filter(|r| r.with.or(me) == Some(person)).map(Room::id).collect()
     }
 
     /// How each connected device is reached now.
@@ -1031,8 +1046,11 @@ impl Core {
                 loft_net::Route::Relay => Route::Relay,
             });
             if std::mem::replace(&mut peer.route, route) != route {
-                let shown =
-                    self.rooms.values().filter(|r| r.with.is_some() && r.with == peer.person);
+                let me = self.me.as_ref().map(|me| me.person);
+                let shown = self
+                    .rooms
+                    .values()
+                    .filter(|r| peer.person.is_some() && r.with.or(me) == peer.person);
                 self.dirty.extend(shown.map(Room::id));
             }
         }
@@ -1291,8 +1309,7 @@ impl Core {
         if self.refuse_if_gone(from) {
             return;
         }
-        self.dirty
-            .extend(self.rooms.values().filter(|r| r.with == Some(list.person)).map(Room::id));
+        self.dirty.extend(self.rooms_with(list.person));
         self.send_have(from);
     }
 
@@ -1301,7 +1318,7 @@ impl Core {
         if !self.shares(from, room) {
             return;
         }
-        let with = room.with;
+        let with = room.with.or(self.me.as_ref().map(|me| me.person));
         if self.is_attic(from) {
             self.mark(id, |marks| marks.in_attic.merge(&have));
         } else if with.is_some() && self.peers.get(&from).and_then(|p| p.person) == with {
@@ -1655,7 +1672,8 @@ impl Core {
             (None, Some(_)) => Stage::Loading,
             (None, None) => Stage::Welcome,
         };
-        let mut conversations: Vec<_> = self.shown.values().cloned().collect();
+        let mut conversations: Vec<_> = self.shown.values().filter(|c| !c.notes).cloned().collect();
+        let notes = self.shown.values().find(|c| c.notes).cloned();
         conversations.sort_by_key(|c| {
             (std::cmp::Reverse(c.messages.last().map_or(u64::MAX, |m| m.at_ms)), c.id.0)
         });
@@ -1670,6 +1688,7 @@ impl Core {
             stage,
             my_name: self.name.clone(),
             conversations,
+            notes,
             invites: self
                 .invite_states
                 .iter()
@@ -1705,16 +1724,16 @@ impl Core {
 
     fn refresh_conversations(&mut self) {
         let Some(me) = self.me.as_ref().map(|me| me.person) else { return };
+        let this = self.device.device();
         for id in std::mem::take(&mut self.dirty) {
-            let Some((room, with)) = self.rooms.get(&id).and_then(|r| Some((r, r.with?))) else {
-                continue;
-            };
+            let Some(room) = self.rooms.get(&id) else { continue };
+            let (with, notes) = (room.with.unwrap_or(me), room.with.is_none());
             // Its first entries have not arrived.
             if room.log.entries().is_empty() {
                 continue;
             }
             let name = room.chat.name(with).or(self.card_names.get(&with).map(String::as_str));
-            let name = name.unwrap_or("New conversation").to_owned();
+            let name = if notes { "Notes" } else { name.unwrap_or("New conversation") }.to_owned();
             let mut unread = 0;
             let messages = room
                 .chat
@@ -1732,7 +1751,9 @@ impl Core {
                         at_ms: m.at_ms,
                         content: self.show_content(id, m),
                         delivery: mine.then(|| {
-                            if in_(&room.marks.delivered) {
+                            // A note from another device is on that device too.
+                            let elsewhere = notes && place.is_some_and(|(d, _)| d != this);
+                            if elsewhere || in_(&room.marks.delivered) {
                                 Delivery::Delivered
                             } else if in_(&room.marks.in_attic) {
                                 Delivery::InAttic
@@ -1744,20 +1765,23 @@ impl Core {
                 })
                 .collect();
             let theirs = || self.peers.values().filter(|p| p.person == Some(with));
-            let here = theirs().next().is_some();
+            let here = !notes && theirs().next().is_some();
             // They may have two devices here. The better way counts.
             let route =
                 theirs().filter_map(|p| p.route).min_by_key(|route| *route != Route::Direct);
-            self.out.puts.push((
-                rows::key(rows::PUSH_ROOM, &id.0),
-                rows::encode(&room.push_room(name.clone())),
-            ));
+            if !notes {
+                self.out.puts.push((
+                    rows::key(rows::PUSH_ROOM, &id.0),
+                    rows::encode(&room.push_room(name.clone())),
+                ));
+            }
             let shown = Conversation {
                 id: ConversationId(id.0),
                 name,
+                notes,
                 unread,
                 here,
-                route,
+                route: route.filter(|_| here),
                 messages: Arc::new(messages),
                 sending: self.sending(id),
             };

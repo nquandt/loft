@@ -48,6 +48,7 @@ pub const SCENES: &[&str] = &[
     "attic",
     "attic-on",
     "settings",
+    "notes",
     "remove-device",
     "add-device",
     "add-wait",
@@ -130,6 +131,7 @@ pub fn visit(loft: &mut Loft, scene: &str, window: &mut Window, cx: &mut Context
         "attic" | "attic-on" => Some(Place::Attic),
         "settings" => Some(Place::Settings),
         "add-device" => Some(Place::AddDevice),
+        "notes" => loft.snapshot.notes.as_ref().map(|c| Place::Conversation(c.id)),
         "remove-device" => Some(Place::Device([2; 32])),
         "add-wait" | "add-compare" | "add-done" | "add-ended" => {
             // Without asking for a code, which would replace the state of the scene.
@@ -252,6 +254,23 @@ impl Fake {
             this_one: true,
             added: vec![],
         }];
+        let mut notes = Vec::new();
+        if with_friends {
+            for (ago, text) in [(200, "Wifi at the cabin: pinecone42"), (190, "Buy new rope")] {
+                let content = Content::Text(text.into());
+                notes.push(self.message(name, true, ago, content, Some(Delivery::Delivered)));
+            }
+        }
+        self.snapshot.notes = Some(Arc::new(Conversation {
+            id: ConversationId([200; 32]),
+            name: "Notes".into(),
+            notes: true,
+            unread: 0,
+            here: false,
+            route: None,
+            messages: Arc::new(notes),
+            sending: Vec::new(),
+        }));
         if !with_friends {
             return;
         }
@@ -412,6 +431,7 @@ impl Fake {
         self.snapshot.conversations.push(Arc::new(Conversation {
             id,
             name: name.into(),
+            notes: false,
             unread: 0,
             here,
             route: here.then_some(Route::Direct),
@@ -429,6 +449,8 @@ impl Fake {
     fn change_id(&mut self, id: ConversationId, run: impl FnOnce(&mut Conversation)) {
         if let Some(at) = self.snapshot.conversations.iter().position(|c| c.id == id) {
             self.change(at, run);
+        } else if let Some(notes) = self.snapshot.notes.as_mut().filter(|c| c.id == id) {
+            run(Arc::make_mut(notes));
         }
     }
 

@@ -640,3 +640,21 @@ fn a_finger_held_on_a_file_offers_to_delete_it(cx: &mut TestAppContext) {
     sam.tap("Delete for everyone");
     assert_eq!(sam.message(0, 11).0, Content::Deleted);
 }
+
+#[gpui::test]
+fn notes_are_a_conversation_with_nobody(cx: &mut TestAppContext) {
+    let mut kim = Person::new("home", PHONE, cx);
+    kim.tap("row Notes");
+    kim.sees_no("Call");
+    kim.tap("composer");
+    kim.write("buy rope");
+    kim.tap("Send");
+    let notes = kim.client.snapshot().notes.clone().unwrap();
+    assert_eq!(notes.messages.last().unwrap().content, Content::Text("buy rope".into()));
+    kim.wait(3000);
+    let after = kim.client.snapshot().notes.clone().unwrap();
+    assert_eq!(after.messages.len(), notes.messages.len(), "nobody answers");
+    kim.tap("Back");
+    let (notes, other) = (kim.find("row Notes").unwrap(), kim.find("row Kim").unwrap());
+    assert!(notes.top() < other.top(), "the newest is at the top");
+}

@@ -14,7 +14,7 @@ macro_rules! icons {
         }
     };
 }
-icons!("attic" "back" "bell" "check" "clock" "dots" "down" "file" "gear" "hang-up" "laptop" "link" "mic" "mic-off" "offline" "phone" "play"
+icons!("attic" "back" "bell" "check" "clock" "dots" "down" "file" "gear" "hang-up" "laptop" "link" "mic" "mic-off" "note" "offline" "phone" "play"
     "plus" "right" "save" "send" "share" "speaker" "warn" "x");
 
 impl AssetSource for Assets {

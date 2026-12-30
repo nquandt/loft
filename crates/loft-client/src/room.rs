@@ -20,8 +20,17 @@ use crate::rows::{self, Marks, Me, PushRoom};
 pub enum Own {
     Name(String),
     Attic(ConnectionKey),
-    Conversation { room: RoomId, with: PersonId },
-    Read { room: RoomId, have: Have },
+    Conversation {
+        room: RoomId,
+        with: PersonId,
+    },
+    Read {
+        room: RoomId,
+        have: Have,
+    },
+    /// Something for the person's notes: a `loft_chat::Payload` in bytes. Versions that do not know
+    /// it skip it.
+    Note(Vec<u8>),
 }
 
 pub struct Room {
@@ -134,7 +143,14 @@ impl Room {
             (None, _) => None,
         };
         if self.with.is_none() {
-            self.own.extend(plain.and_then(|p| rows::decode(&p)));
+            match plain.and_then(|p| rows::decode(&p)) {
+                Some(Own::Note(note)) => {
+                    let opened =
+                        Payload::from_bytes(&note).map_or(Opened::Unknown, Opened::Payload);
+                    self.chat.add(entry.position(), author, header.at_ms, opened);
+                }
+                other => self.own.extend(other),
+            }
             return;
         }
         let opened =

@@ -325,7 +325,9 @@ impl ConversationView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let opening = self.files.opening.as_ref().filter(|(id, _)| *id == message.id);
-        let status = status(file, &self.conversation.name, opening.map(|(_, opening)| opening));
+        let friend =
+            if self.conversation.notes { "your other device" } else { &self.conversation.name };
+        let status = status(file, friend, opening.map(|(_, opening)| opening));
         // What is left beside the person's picture on a narrow phone.
         let room = (window.fully_visible_bounds().size.width.as_f32() - 90.).max(120.);
         let image = file.picture.as_ref().map(|p| fit(p.width, p.height, (room.min(300.), 320.)));

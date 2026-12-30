@@ -113,7 +113,7 @@ impl ConversationView {
             })
             .ok();
         });
-        let name = format!("Message {}", conversation.name);
+        let name = box_name(&conversation);
         let composer = cx.new(|cx| TextBox::new(Typing::Message, name, window, cx));
         let events = cx.subscribe_in(&composer, window, |this, _, event, window, cx| match event {
             BoxEvent::Submit => this.send(window, cx),
@@ -154,7 +154,7 @@ impl ConversationView {
         }
         let old = replace(&mut self.conversation, new.clone());
         if old.name != new.name {
-            self.composer.update(cx, |b, cx| b.rename(format!("Message {}", new.name), cx));
+            self.composer.update(cx, |b, cx| b.rename(box_name(new), cx));
         }
         if !Arc::ptr_eq(&old.messages, &new.messages) {
             let dress = dress(&new.messages);
@@ -445,8 +445,7 @@ impl ConversationView {
                         let going = matches!(&message.content, Content::File(f) if f.out.is_some());
                         let hidden =
                             going || (self.fresh.is_some() && state != Delivery::Delivered);
-                        delivery(state, &self.conversation.name, theme)
-                            .when(hidden, |d| d.invisible())
+                        delivery(state, &self.conversation, theme).when(hidden, |d| d.invisible())
                     })),
             )
             .when(!touch, |d| {
@@ -500,7 +499,9 @@ impl ConversationView {
         let size = if touch { 42. } else { 32. };
         let buttons = mine.as_ref().map(|call| call.buttons(size, theme)).unwrap_or_default();
         let picture = if touch { 30. } else { 22. };
+        let notes = self.conversation.notes;
         let status = match (&mine, here, self.conversation.route) {
+            _ if notes => "Only you can see this".into(),
             (Some(call), ..) => call.status(),
             (None, false, _) => "Not here now".into(),
             (None, true, None) => "Here now".into(),
@@ -532,7 +533,11 @@ impl ConversationView {
                     .border_2()
                     .border_color(if live { theme.live } else { gpui::transparent_black() })
                     .rounded_full()
-                    .child(parts::avatar(&name, picture)),
+                    .child(if notes {
+                        parts::note_picture(picture, theme)
+                    } else {
+                        parts::avatar(&name, picture)
+                    }),
             )
             .child(
                 div()
@@ -772,7 +777,11 @@ impl Render for ConversationView {
                 }))
         });
         let empty = self.dress.is_empty().then(|| {
-            let hello = format!("Say hello to {}.", self.conversation.name);
+            let hello = if self.conversation.notes {
+                "Write yourself a note. All your devices get it.".into()
+            } else {
+                format!("Say hello to {}.", self.conversation.name)
+            };
             div()
                 .absolute()
                 .size_full()
@@ -866,8 +875,23 @@ fn dress(messages: &[Message]) -> Vec<Dress> {
         .collect()
 }
 
-fn delivery(state: Delivery, name: &str, theme: Theme) -> Div {
+/// What the message box is called.
+fn box_name(conversation: &Conversation) -> String {
+    if conversation.notes {
+        "Write a note".into()
+    } else {
+        format!("Message {}", conversation.name)
+    }
+}
+
+fn delivery(state: Delivery, conversation: &Conversation, theme: Theme) -> Div {
+    let name = &conversation.name;
     let (icon, text) = match state {
+        Delivery::Waiting if conversation.notes => ("clock", "Only on this device".to_string()),
+        Delivery::InAttic if conversation.notes => ("attic", "In your attic".to_string()),
+        Delivery::Delivered if conversation.notes => {
+            ("check", "On another device of yours".to_string())
+        }
         Delivery::Waiting => ("clock", "Waiting on this device".to_string()),
         Delivery::InAttic => ("attic", format!("In the attic until {name} is back")),
         Delivery::Delivered => ("check", "Delivered".to_string()),

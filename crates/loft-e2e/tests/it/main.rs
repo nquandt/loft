@@ -1,6 +1,7 @@
 mod adding;
 mod calls;
 mod files;
+mod notes;
 mod real;
 mod removing;
 mod unusual;

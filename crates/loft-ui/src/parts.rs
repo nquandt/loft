@@ -122,6 +122,21 @@ pub fn avatar(name: &str, size: f32) -> Div {
 
 /// The frame of a text box, with `space` above and below the text. A tap beside the text also goes
 /// to the text.
+/// Stands where a conversation with someone shows their picture.
+pub fn note_picture(size: f32, theme: Theme) -> Div {
+    div()
+        .size(px(size))
+        .flex_none()
+        .rounded_full()
+        .bg(theme.up)
+        .border_1()
+        .border_color(theme.line)
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(icon("note", size * 0.5, theme.mid))
+}
+
 pub fn field(content: &Entity<TextBox>, space: f32, theme: Theme) -> Div {
     let focus = content.clone();
     div()

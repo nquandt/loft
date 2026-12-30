@@ -1,7 +1,7 @@
 //! The list of conversations: a screen on a phone, a sidebar on a wide window.
 
 use gpui::{AnyElement, Context, FontWeight, MouseButton, Role, SharedString, div, prelude::*, px};
-use loft_client::{Attic, Conversation, Invite, InviteState};
+use loft_client::{Attic, Conversation, ConversationId, Invite, InviteState};
 
 use crate::{
     Host, Notifications,
@@ -38,8 +38,8 @@ impl Loft {
         let invites: Vec<_> =
             self.snapshot.invites.iter().map(|i| self.invite_row(i, theme, cx)).collect();
         let conversations: Vec<_> =
-            self.snapshot.conversations.iter().map(|c| self.row(c, theme, cx)).collect();
-        let empty = conversations.is_empty() && invites.is_empty();
+            self.snapshot.all_conversations().into_iter().map(|c| self.row(c, theme, cx)).collect();
+        let empty = self.snapshot.conversations.is_empty() && invites.is_empty();
         div()
             .flex_1()
             .min_h_0()
@@ -71,8 +71,8 @@ impl Loft {
                         .flex()
                         .flex_col()
                         .children(invites)
-                        .children(conversations)
                         .when(empty, |d| d.child(self.first_steps(theme, cx)))
+                        .children(conversations)
                         .children(self.tips(theme, cx)),
                 ),
             )
@@ -83,7 +83,7 @@ impl Loft {
         let invites: Vec<_> =
             self.snapshot.invites.iter().map(|i| self.invite_row(i, theme, cx)).collect();
         let conversations: Vec<_> =
-            self.snapshot.conversations.iter().map(|c| self.row(c, theme, cx)).collect();
+            self.snapshot.all_conversations().into_iter().map(|c| self.row(c, theme, cx)).collect();
         let me = self.snapshot.my_name.clone();
         div()
             .w(px(248.))
@@ -145,9 +145,10 @@ impl Loft {
 
     fn row(&self, c: &Conversation, theme: Theme, cx: &mut Context<Self>) -> AnyElement {
         let last = c.messages.last();
-        let text = last.map_or(String::new(), |m| {
+        let nothing = if c.notes { "For you, on all your devices" } else { "" };
+        let text = last.map_or(nothing.into(), |m| {
             let text = shown(&m.content).replace('\n', " ");
-            if m.mine { format!("You: {text}") } else { text }
+            if m.mine && !c.notes { format!("You: {text}") } else { text }
         });
         self.entry(
             Place::Conversation(c.id),
@@ -159,6 +160,10 @@ impl Loft {
             theme,
             cx,
         )
+    }
+
+    fn is_notes(&self, id: ConversationId) -> bool {
+        self.snapshot.notes.as_ref().is_some_and(|notes| notes.id == id)
     }
 
     fn invite_row(&self, invite: &Invite, theme: Theme, cx: &mut Context<Self>) -> AnyElement {
@@ -238,6 +243,9 @@ impl Loft {
                             .items_center()
                             .justify_center()
                             .child(parts::icon("link", picture * 0.45, theme.mid)),
+                        Place::Conversation(id) if self.is_notes(id) => {
+                            parts::note_picture(picture, theme)
+                        }
                         _ => parts::avatar(name, picture),
                     })
                     .when(here, |d| {

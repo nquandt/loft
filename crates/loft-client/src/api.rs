@@ -11,6 +11,8 @@ pub struct Snapshot {
     pub my_name: String,
     /// Newest activity first.
     pub conversations: Vec<Arc<Conversation>>,
+    /// What the person writes to themselves. Only their own devices can read it.
+    pub notes: Option<Arc<Conversation>>,
     pub invites: Vec<Invite>,
     pub devices: Vec<Device>,
     pub attic: Attic,
@@ -24,6 +26,25 @@ pub struct Snapshot {
     pub online: bool,
     /// The last problem worth telling the person, in plain words.
     pub problem: Option<String>,
+}
+
+impl Snapshot {
+    /// Also finds the notes.
+    pub fn conversation(&self, id: ConversationId) -> Option<&Arc<Conversation>> {
+        self.conversations.iter().chain(&self.notes).find(|c| c.id == id)
+    }
+
+    /// Everything that the person can open, with the newest activity first. Notes without anything
+    /// in them stand at the end.
+    pub fn all_conversations(&self) -> Vec<&Arc<Conversation>> {
+        let last = |c: &Arc<Conversation>| c.messages.last().map(|m| m.at_ms);
+        let mut all: Vec<_> = self.conversations.iter().collect();
+        if let Some(notes) = &self.notes {
+            let older = |c: &&Arc<Conversation>| last(c).is_some_and(|at| last(notes) > Some(at));
+            all.insert(all.iter().position(older).unwrap_or(all.len()), notes);
+        }
+        all
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -67,6 +88,8 @@ pub enum AddState {
 pub struct Conversation {
     pub id: ConversationId,
     pub name: String,
+    /// With nobody else: the person's notes.
+    pub notes: bool,
     pub unread: usize,
     /// One of the other person's devices is connected now.
     pub here: bool,

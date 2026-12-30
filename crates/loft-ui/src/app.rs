@@ -157,9 +157,9 @@ impl Loft {
     fn show(&mut self, new: Arc<Snapshot>, window: &mut Window, cx: &mut Context<Self>) {
         let old = std::mem::replace(&mut self.snapshot, new.clone());
         self.watch_connection(cx);
-        let known = |id| new.conversations.iter().any(|c| c.id == id);
+        let known = |id| new.conversation(id).is_some();
         self.conversations.retain(|id, _| known(*id));
-        for conversation in &new.conversations {
+        for conversation in new.conversations.iter().chain(&new.notes) {
             if let Some((view, _)) = self.conversations.get(&conversation.id) {
                 view.update(cx, |view, cx| view.show(conversation, cx));
             }
@@ -170,7 +170,7 @@ impl Loft {
             let there = |m: &loft_client::Message| {
                 m.id == *message && matches!(m.content, Content::File(_))
             };
-            if !new.conversations.iter().any(|c| c.messages.iter().any(there)) {
+            if !new.all_conversations().iter().any(|c| c.messages.iter().any(there)) {
                 self.close_viewer(window, cx);
             }
         }
@@ -333,8 +333,7 @@ impl Loft {
         cx: &mut Context<Self>,
     ) -> Option<Entity<ConversationView>> {
         if !self.conversations.contains_key(&id) {
-            let conversation: Arc<Conversation> =
-                self.snapshot.conversations.iter().find(|c| c.id == id)?.clone();
+            let conversation: Arc<Conversation> = self.snapshot.conversation(id)?.clone();
             let handle = self.handle.clone();
             let view = cx.new(|cx| ConversationView::new(handle, conversation, window, cx));
             let back =
