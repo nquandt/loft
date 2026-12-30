@@ -1,7 +1,8 @@
-//! A direct path between two browsers, next to their iroh connection.
+//! A direct path to a browser, next to the iroh connection.
 //!
-//! iroh in a browser always goes through a relay. Two web apps therefore also open a WebRTC data
-//! channel, and messages move onto it while it works. The iroh connection stays: it says who the
+//! iroh in a browser always goes through a relay. A web app and its peer therefore also open a
+//! WebRTC data channel, and messages move onto it while it works. Between two native programs iroh
+//! finds direct paths itself, so they open none. The iroh connection stays: it says who the
 //! peer is, carries the WebRTC setup, and takes the messages back when the channel dies.
 //!
 //! - The setup holds the fingerprints of both DTLS certificates. It arrives over the connection
@@ -15,7 +16,15 @@ mod lane;
 mod negotiate;
 #[cfg_attr(target_arch = "wasm32", path = "direct/rtc_web.rs")]
 #[cfg_attr(all(test, not(target_arch = "wasm32")), path = "direct/rtc_fake.rs")]
+#[cfg_attr(
+    all(not(test), feature = "webrtc", not(target_arch = "wasm32")),
+    path = "direct/rtc_native/mod.rs"
+)]
 mod rtc;
+// The other tests use the fake one. This one has its own, which leave out a part of it.
+#[allow(dead_code)]
+#[cfg(all(test, feature = "webrtc", not(target_arch = "wasm32")))]
+mod rtc_native;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;
 
@@ -41,8 +50,11 @@ use crate::wire::{self, MAX_FRAME, WireError};
 /// version skips them.
 #[derive(Clone, PartialEq, Eq)]
 pub enum Signal {
-    /// The sender knows direct paths, and the receiver may learn its addresses.
-    Ready,
+    /// The sender knows direct paths, and the receiver may learn its addresses. `native`: it is
+    /// not a browser. The first web apps neither say that nor read it.
+    Ready {
+        native: bool,
+    },
     /// SDP of WebRTC. The number counts the attempts of this connection.
     Offer(u32, String),
     Answer(u32, String),
@@ -79,7 +91,8 @@ impl Signal {
             postcard::to_allocvec(&(kind, fields)).unwrap_or_default()
         }
         match self {
-            Self::Ready => fields(kind::READY, &()),
+            Self::Ready { native: false } => fields(kind::READY, &()),
+            Self::Ready { native } => fields(kind::READY, native),
             Self::Offer(attempt, sdp) => fields(kind::OFFER, &(attempt, sdp)),
             Self::Answer(attempt, sdp) => fields(kind::ANSWER, &(attempt, sdp)),
             Self::Candidate(attempt, json) => fields(kind::CANDIDATE, &(attempt, json)),
@@ -100,7 +113,7 @@ impl Signal {
             return Ok(None);
         }
         Ok(Some(match kind {
-            kind::READY => Self::Ready,
+            kind::READY => Self::Ready { native: fields(rest).unwrap_or(false) },
             kind::OFFER => fields(rest).map(|(attempt, sdp)| Self::Offer(attempt, sdp))?,
             kind::ANSWER => fields(rest).map(|(attempt, sdp)| Self::Answer(attempt, sdp))?,
             kind::CANDIDATE => {

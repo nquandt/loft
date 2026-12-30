@@ -2,6 +2,8 @@
 
 mod attack;
 mod browser;
+#[cfg(feature = "webrtc")]
+mod direct;
 mod hub;
 mod kit;
 mod limits;

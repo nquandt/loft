@@ -40,6 +40,7 @@ pub struct Rtc {
 
 impl Rtc {
     pub const WORKS: bool = true;
+    pub const NATIVE: bool = false;
 
     /// `None` where the browser has no WebRTC, such as in a locked-down one.
     pub fn new(

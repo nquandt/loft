@@ -1,4 +1,5 @@
-//! Native programs have no WebRTC yet. They talk to a web app over the relay.
+//! A native program without the feature `webrtc`, such as the attic. It talks to a web app over the
+//! relay.
 
 use std::sync::Arc;
 
@@ -10,6 +11,7 @@ pub enum Rtc {}
 
 impl Rtc {
     pub const WORKS: bool = false;
+    pub const NATIVE: bool = true;
 
     pub fn new(_: Arc<Lane>, _: mpsc::UnboundedReceiver<Vec<u8>>, _: Arc<Shared>) -> Option<Self> {
         None

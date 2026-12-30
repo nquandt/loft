@@ -335,9 +335,9 @@ impl Net {
         self.wanted.send_replace(wanted);
     }
 
-    /// Lets web apps open a direct path to these devices while they are connected. That tells them
-    /// the network addresses of this device, so it is for friends only. Each call replaces the
-    /// whole set.
+    /// Lets this device and a web app open a direct path to each other while they are connected, if
+    /// the device is one of these. That tells them the network addresses of this device, so it is
+    /// for friends only. Each call replaces the whole set.
     pub fn allow_direct(&self, devices: BTreeSet<DeviceId>) {
         self.inner.allowed.send_if_modified(|allowed| {
             let changed = *allowed != devices;

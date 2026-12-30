@@ -57,6 +57,7 @@ pub struct Rtc {
 
 impl Rtc {
     pub const WORKS: bool = true;
+    pub const NATIVE: bool = false;
 
     pub fn new(
         lane: Arc<Lane>,
