@@ -6,7 +6,7 @@ use gpui::App;
 use js_sys::{Object, Reflect, Uint8Array};
 use loft_client::{CallEvent, Command, ConversationId, Handle, Route};
 use loft_net::{CallId, CallSignal};
-use loft_ui::{Call, CallAction, CallPhase, set_call};
+use loft_ui::{Call, CallAction, CallChoices, CallPhase, set_call, set_call_choices};
 use wasm_bindgen::{JsCast as _, JsValue};
 
 use crate::host::{self, get};
@@ -20,6 +20,8 @@ pub fn act(action: CallAction) {
         CallAction::Speaker(on) => host::call("speaker", if on { "yes" } else { "no" }),
         CallAction::Camera(on) => host::call("camera", if on { "yes" } else { "no" }),
         CallAction::Screen(on) => host::call("screen", if on { "yes" } else { "no" }),
+        CallAction::Sharp(on) => host::call("sharp", if on { "yes" } else { "no" }),
+        CallAction::Numbers(on) => host::call("showNumbers", if on { "yes" } else { "no" }),
         CallAction::Mute(on) => host::call("mute", if on { "yes" } else { "no" }),
     };
 }
@@ -36,6 +38,13 @@ pub fn connect(handle: &Handle, cx: &App) {
             to.send(Command::Voice(bytes.to_vec()));
         }
     });
+    let app = cx.to_async();
+    host::listen_value("callChoices", move |on| {
+        let on = |name| get(&on, name).is_truthy();
+        let choices = CallChoices { numbers: on("numbers"), sharp: on("sharp") };
+        app.clone().update(|cx| set_call_choices(choices, cx));
+    });
+    host::call("tellChoices", "");
     let app = cx.to_async();
     host::listen_value("callState", move |state| {
         app.clone().update(|cx| set_call(shown(&state), cx));
@@ -81,6 +90,8 @@ fn from_signal(call: &CallId, signal: CallSignal) -> JsValue {
         }
         CallSignal::Mic(on) => message("mic", call, [("on", on.into())]),
         CallSignal::Picture(shows) => message("picture", call, [("shows", shows.into())]),
+        CallSignal::Ping(number) => message("ping", call, [("number", number.into())]),
+        CallSignal::Pong(number) => message("pong", call, [("number", number.into())]),
         CallSignal::End(reason) => message("end", call, [("reason", reason.into())]),
     }
 }
@@ -88,6 +99,7 @@ fn from_signal(call: &CallId, signal: CallSignal) -> JsValue {
 fn command(message: &JsValue) -> Option<Command> {
     let text = |name| get(message, name).as_string();
     let call = HEXLOWER.decode(text("call")?.as_bytes()).ok()?.try_into().ok()?;
+    let number = || get(message, "number").as_f64().map(|number| number as u32);
     let signal = match text("kind")?.as_str() {
         "ring" => {
             let conversation = conversation(&text("peer")?)?;
@@ -101,6 +113,8 @@ fn command(message: &JsValue) -> Option<Command> {
         }
         "mic" => CallSignal::Mic(get(message, "on").is_truthy()),
         "picture" => CallSignal::Picture(text("shows")?),
+        "ping" => CallSignal::Ping(number()?),
+        "pong" => CallSignal::Pong(number()?),
         "end" => CallSignal::End(text("reason")?),
         _ => return None,
     };

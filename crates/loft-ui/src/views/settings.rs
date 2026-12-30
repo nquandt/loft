@@ -4,7 +4,7 @@ use gpui::{AnyElement, Context, Div, FontWeight, SharedString, div, prelude::*, 
 use loft_client::Attic;
 
 use crate::{
-    Host, Notifications,
+    CallAction, Host, Notifications,
     app::{Loft, Place},
     parts::{self, Kind},
     theme::Theme,
@@ -102,6 +102,7 @@ impl Loft {
                     }),
             )
             .child(section("Notifications").child(self.notifications(theme, cx)))
+            .children(self.call_settings(theme, cx))
             .child(parts::small(
                 "People you talk to can see your IP address. It shows roughly where you are.",
                 theme.low,
@@ -115,6 +116,57 @@ impl Loft {
                     .map(|sizes| parts::small(format!("Screen {}", sizes()), theme.low, cx)),
             );
         self.page("Settings", wide, theme, cx, content)
+    }
+
+    fn call_settings(&self, theme: Theme, cx: &mut Context<Self>) -> Option<Div> {
+        let host = cx.global::<Host>();
+        let (act, now) = (host.calls.clone()?, host.call_choices);
+        let choice = |title: &'static str, note: &'static str, label, action| {
+            let act = act.clone();
+            div()
+                .flex()
+                .items_center()
+                .gap(px(12.))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(parts::small(title, theme.ink, cx))
+                        .child(parts::small(note, theme.low, cx)),
+                )
+                .child(parts::button(label, Kind::Quiet, true, theme, cx, move |_, _, _| {
+                    act(action);
+                }))
+        };
+        let screen = if now.sharp {
+            choice(
+                "Shared screen: sharp",
+                "Best for small text. Moves less smoothly on a slow connection.",
+                "Make it smooth",
+                CallAction::Sharp(false),
+            )
+        } else {
+            choice(
+                "Shared screen: smooth",
+                "Best for anything that moves.",
+                "Make it sharp",
+                CallAction::Sharp(true),
+            )
+        };
+        let numbers = choice(
+            "Connection details",
+            "Delay, frames per second and quality, shown during a call.",
+            if now.numbers { "Hide" } else { "Show" },
+            CallAction::Numbers(!now.numbers),
+        );
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .child(parts::small("Calls", theme.low, cx).font_weight(FontWeight::MEDIUM))
+                .child(parts::card(theme).child(screen).child(numbers)),
+        )
     }
 
     fn notifications(&self, theme: Theme, cx: &mut Context<Self>) -> Div {

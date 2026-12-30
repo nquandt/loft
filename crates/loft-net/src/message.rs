@@ -141,6 +141,9 @@ pub enum CallSignal {
     Mic(bool),
     /// What the sender shows: "none", "camera" or "screen". The picture itself is WebRTC.
     Picture(String),
+    /// Measures the way there and back, only while someone looks at the numbers.
+    Ping(u32),
+    Pong(u32),
     /// The reason, such as "declined".
     End(String),
 }
@@ -185,6 +188,8 @@ mod kind {
     pub const CALL_MIC: u16 = 34;
     pub const CALL_END: u16 = 35;
     pub const CALL_PICTURE: u16 = 36;
+    pub const CALL_PING: u16 = 37;
+    pub const CALL_PONG: u16 = 38;
     // 40 to 49 are for `direct::Signal`.
     pub const ADD_DEVICE: u16 = 60;
     pub const REMOVED: u16 = 61;
@@ -267,6 +272,8 @@ impl Message {
                 CallSignal::Candidate(json) => fields(kind::CALL_CANDIDATE, &(call, json)),
                 CallSignal::Mic(on) => fields(kind::CALL_MIC, &(call, on)),
                 CallSignal::Picture(shows) => fields(kind::CALL_PICTURE, &(call, shows)),
+                CallSignal::Ping(number) => fields(kind::CALL_PING, &(call, number)),
+                CallSignal::Pong(number) => fields(kind::CALL_PONG, &(call, number)),
                 CallSignal::End(reason) => fields(kind::CALL_END, &(call, reason)),
             },
         }?;
@@ -326,6 +333,8 @@ impl Message {
             kind::CALL_CANDIDATE => call(rest, CallSignal::Candidate)?,
             kind::CALL_MIC => call(rest, CallSignal::Mic)?,
             kind::CALL_PICTURE => call(rest, CallSignal::Picture)?,
+            kind::CALL_PING => call(rest, CallSignal::Ping)?,
+            kind::CALL_PONG => call(rest, CallSignal::Pong)?,
             kind::CALL_END => call(rest, CallSignal::End)?,
             kind::FILE_OFFER => {
                 let (room, files) = fields(rest)?;

@@ -675,3 +675,26 @@ fn notes_are_a_conversation_with_nobody(cx: &mut TestAppContext) {
     let (notes, other) = (kim.find("row Just you").unwrap(), kim.find("row Kim").unwrap());
     assert!(notes.top() < other.top(), "the newest is at the top");
 }
+
+#[gpui::test]
+fn calls_have_choices(cx: &mut TestAppContext) {
+    let mut kim = Person::new("settings", WIDE, cx);
+    kim.sees_no("Show");
+    let done: Rc<RefCell<Vec<CallAction>>> = Rc::default();
+    let log = done.clone();
+    kim.cx.update(|_, cx| {
+        cx.global_mut::<Host>().calls = Some(Rc::new(move |action| log.borrow_mut().push(action)));
+    });
+    kim.settle();
+    kim.tap("Show");
+    kim.tap("Make it sharp");
+    // One at a time, so that both fit on this screen.
+    for (numbers, name) in [(true, "Hide"), (false, "Make it smooth")] {
+        let choices = loft_ui::CallChoices { numbers, sharp: !numbers };
+        kim.cx.update(|_, cx| loft_ui::set_call_choices(choices, cx));
+        kim.settle();
+        kim.tap(name);
+    }
+    use CallAction::*;
+    assert_eq!(*done.borrow(), [Numbers(true), Sharp(true), Numbers(false), Sharp(false)]);
+}

@@ -4,6 +4,7 @@
 //   const call = createCall({ send, sendFrame, onState, iceServers });
 //   call.start(peer)  call.answer()  call.mute(on)  call.hangUp()     // the first two inside a tap
 //   call.camera(on)  call.flip()  call.screen(on)                // inside a tap; only on a direct path
+//   call.numbers()                                               // how good the connection is
 //   call.signal(message)  call.frame(bytes)                       // what the peer sent
 //
 // `peer` is any name for the other person. The message `ring` carries it, in both directions.
@@ -39,6 +40,13 @@ const LIMITS = {
   retryDirect: 10_000,
   lost: 20_000,
 };
+// How a shared screen goes out. In full size a sharp screen gave 8 pictures a second at 2.5 Mbit/s,
+// and 1 at 1 Mbit/s. With this many pixels and a codec made for screens it was 30, and 20 to 30.
+const SCREEN = {
+  smooth: { pixels: 1920 * 1080, rate: 5_000_000 },
+  sharp: { pixels: 2560 * 1600, rate: 8_000_000 },
+};
+const SCREEN_CODECS = ['video/av1', 'video/vp9'];
 const TICK = 100;
 // The highest bit of a frame number: the sender hears nothing on the direct path.
 const DEAF = 0x8000_0000 | 0;
@@ -48,6 +56,7 @@ export function createCall({ send, sendFrame, onState = () => {}, onTrouble = ()
   let now = null; // the call that is going on
   let reason = null;
   let last = null;
+  let sharp = false;
   let sink = '';
   let earpiece = null; // of this phone
   let shown = '';
@@ -260,17 +269,38 @@ export function createCall({ send, sendFrame, onState = () => {}, onTrouble = ()
     track.onended = () => { if (call.source === stream && now === call) hide(call); };
     if (kind === 'camera') track.onmute = track.onunmute = () => tellPicture(call);
     try {
-      const { sender } = call.video;
-      await sender.replaceTrack(track);
-      const how = sender.getParameters();
-      for (const it of how.encodings ?? []) it.maxBitrate = kind === 'screen' ? 4_000_000 : 2_500_000;
-      await sender.setParameters(how).catch((error) => console.warn('picture:', error));
+      await call.video.sender.replaceTrack(track);
+      call.shrunk = null;
+      await tune(call);
     } catch (error) {
       console.warn('picture:', error);
       if (now === call && call.source === stream) { hide(call); onTrouble('The picture did not work.'); }
       return;
     }
     if (call.source === stream) tellPicture(call);
+  }
+
+  /** Size, codec and bit rate of what goes out. Again when a shared window changes its size. */
+  async function tune(call) {
+    const [track] = call.source?.getVideoTracks() ?? [];
+    if (!track) return;
+    const screen = call.picture === 'screen', wanted = SCREEN[sharp ? 'sharp' : 'smooth'];
+    const { width = 0, height = 0 } = track.getSettings();
+    const shrink = screen ? Math.max(1, Math.sqrt(width * height / wanted.pixels)) : 1;
+    const key = `${call.picture} ${shrink.toFixed(2)} ${sharp}`;
+    if (call.shrunk === key) return;
+    call.shrunk = key;
+    const set = async (withCodec) => {
+      const { sender } = call.video, how = sender.getParameters();
+      const codec = screen && SCREEN_CODECS.map((name) => how.codecs?.find((it) => it.mimeType.toLowerCase() === name)).find(Boolean);
+      for (const it of how.encodings ?? []) {
+        Object.assign(it, { maxBitrate: screen ? wanted.rate : 2_500_000, scaleResolutionDownBy: shrink });
+        if (codec && withCodec) it.codec = codec; else delete it.codec;
+      }
+      await sender.setParameters(how);
+    };
+    // An older browser cannot choose the codec for a while.
+    await set(true).catch(() => set(false)).catch((error) => console.warn('picture:', error));
   }
 
   function connect(call, offers) {
@@ -333,6 +363,7 @@ export function createCall({ send, sendFrame, onState = () => {}, onTrouble = ()
   function tick(call) {
     if (now !== call) return;
     if (++call.ticks % 3 === 0) count(call);
+    if (call.picture === 'screen' && call.ticks % 20 === 0) tune(call);
     const time = Date.now();
     // The page was asleep. The peer may have ended the call, and it says so if it is asked.
     if (time - call.ticked > 3_000) {
@@ -405,6 +436,10 @@ export function createCall({ send, sendFrame, onState = () => {}, onTrouble = ()
         return end(missed ? 'missed' : message.reason, null);
       }
       case 'mic': call.peerMic = message.on; return publish();
+      case 'ping': return send({ kind: 'pong', call: call.id, number: message.number });
+      case 'pong':
+        if (message.number === call.ping?.number) call.relayTrip = Math.round(performance.now() - call.ping.at);
+        return;
       case 'picture':
         call.theirs = ['camera', 'screen'].includes(message.shows) ? message.shows : 'none';
         call.told = true;
@@ -500,6 +535,58 @@ export function createCall({ send, sendFrame, onState = () => {}, onTrouble = ()
     screen(on) {
       if (!now) return;
       if (on) show('screen'); else hide(now);
+    },
+    /** Since the last time it was asked. Everything that is not known is missing. */
+    async numbers() {
+      const call = now;
+      if (call?.phase !== 'talking') return null;
+      const direct = path(call) === 'direct';
+      const stats = [...(await call.pc.getStats()).values()];
+      if (now !== call) return null;
+      const time = performance.now(), before = call.counted ?? {}, seen = call.counted = { time };
+      // How much a counter grew. The first look at one says nothing.
+      const grew = (name, value) => {
+        if (value === undefined) return undefined;
+        seen[name] = value;
+        return before[name] === undefined ? undefined : Math.max(0, value - before[name]);
+      };
+      const second = (time - (before.time ?? time)) / 1000;
+      const each = (value) => (value === undefined || !second ? undefined : value / second);
+      const share = (lost, came) => (lost === undefined || !(lost + came) ? undefined : 100 * lost / (lost + came));
+      const of = (type, kind) => stats.find((it) => it.type === type && it.kind === kind) ?? {};
+      if (!direct) {
+        // The answer comes over the same relay. An older loft gives none.
+        call.ping = { number: (call.ping?.number ?? 0) + 1, at: time };
+        send({ kind: 'ping', call: call.id, number: call.ping.number });
+        const { received, missing, target } = call.relay?.stats() ?? {};
+        const trip = call.relayTrip;
+        return { path: 'relay', trip, lost: share(grew('missing', missing), grew('received', received)), delay: trip === undefined || target === undefined ? undefined : trip / 2 + target };
+      }
+      const pair = stats.find((it) => it.type === 'candidate-pair' && it.nominated && it.state === 'succeeded');
+      const trip = pair?.currentRoundTripTime === undefined ? undefined : 1000 * pair.currentRoundTripTime;
+      // From leaving that device to being heard or seen here.
+      const delay = (name, it) => {
+        const [waited, count] = [grew(`${name} waited`, it.jitterBufferDelay), grew(`${name} count`, it.jitterBufferEmittedCount)];
+        return trip === undefined || !count ? undefined : trip / 2 + 1000 * waited / count;
+      };
+      const loss = (name, it) => share(grew(`${name} lost`, it.packetsLost), grew(`${name} came`, it.packetsReceived));
+      const sound = of('inbound-rtp', 'audio'), seeing = of('inbound-rtp', 'video'), showing = of('outbound-rtp', 'video');
+      const picture = (name, it, frames, bytes) => ({
+        width: it.frameWidth, height: it.frameHeight, frames: each(grew(`${name} frames`, frames)), rate: each(grew(`${name} bytes`, bytes)) * 8,
+      });
+      const numbers = { path: 'direct', trip, lost: loss('sound', sound), delay: delay('sound', sound) };
+      if (call.theirs !== 'none' && seeing.framesDecoded !== undefined) {
+        numbers.seeing = { ...picture('seeing', seeing, seeing.framesDecoded, seeing.bytesReceived), lost: loss('seeing', seeing), delay: delay('seeing', seeing) };
+      }
+      if (call.picture !== 'none' && showing.framesEncoded !== undefined) {
+        numbers.showing = { ...picture('showing', showing, showing.framesEncoded, showing.bytesSent), limit: showing.qualityLimitationReason };
+      }
+      return numbers;
+    },
+    /** Whether a shared screen is sharp rather than smooth. Also while it is shared. */
+    sharp(on) {
+      sharp = on;
+      if (now?.picture === 'screen') tune(now);
     },
     pictures() { return { mine: now?.source ?? null, theirs: now?.theirVideo ?? null }; },
     signal(message) {

@@ -120,10 +120,20 @@ function note(side, { kind, candidate }) {
 }
 const pathReport = () => paths && Object.entries(paths).map(([name, kinds]) => `${name} ${[...kinds].join(' ') || 'none'}`).join(', ');
 const canShareScreen = !!navigator.mediaDevices?.getDisplayMedia && !matches('(pointer: coarse)');
+// The choice stays on this device.
+function showNumbers(on) {
+  if (on) localStorage.setItem('numbers', '1'); else localStorage.removeItem('numbers');
+  pictures.numbers(on);
+  queueMicrotask(tellChoices);
+}
+const choices = () => ({ numbers: !!localStorage.getItem('numbers'), sharp: !!localStorage.getItem('sharp') });
+function tellChoices() { loft.callChoices?.(choices()); }
 const pictures = createPictures({
   touch: matches('(pointer: coarse)'),
   canShareScreen,
-  act(name, on) { call[name](on); },
+  act(name, on) { if (name === 'numbers') showNumbers(on); else call[name](on); },
+  measure: () => call.numbers(),
+  numbersOn: !!localStorage.getItem('numbers'),
 });
 const call = createCall({
   send(message) {
@@ -146,6 +156,7 @@ const call = createCall({
     if (state.phase === 'idle' && state.reason) setTimeout(() => { if (calling === state) loft.callState?.(null); }, 6000);
   },
 });
+call.sharp(choices().sharp);
 if (local) {
   globalThis.testCall = call;
   globalThis.testPaths = pathReport;
@@ -244,6 +255,14 @@ globalThis.loft = {
   mute(text) { call.mute(text === 'yes'); },
   speaker(text) { call.speaker(text === 'yes'); },
   canShareScreen,
+  // Later, because the app asks and is busy with it.
+  tellChoices() { queueMicrotask(tellChoices); },
+  sharp(text) {
+    if (text === 'yes') localStorage.setItem('sharp', '1'); else localStorage.removeItem('sharp');
+    call.sharp(text === 'yes');
+    queueMicrotask(tellChoices);
+  },
+  showNumbers(text) { showNumbers(text === 'yes'); },
   camera(text) { call.camera(text === 'yes'); },
   screen(text) { call.screen(text === 'yes'); },
   callEvent(message) {

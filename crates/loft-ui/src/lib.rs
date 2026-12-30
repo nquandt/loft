@@ -57,6 +57,7 @@ pub struct Host {
     /// Makes voice calls, if the program can. Runs inside the person's tap.
     pub calls: Option<Rc<dyn Fn(CallAction)>>,
     pub call: Option<Call>,
+    pub call_choices: CallChoices,
     /// Opens the camera to scan a code, if there is one. What it sees goes to `Loft::scanned`. Runs
     /// inside the person's tap.
     pub scan: Option<Rc<dyn Fn()>>,
@@ -84,6 +85,7 @@ impl Default for Host {
             turn_on_notifications: None,
             calls: None,
             call: None,
+            call_choices: CallChoices::default(),
             scan: None,
             share: None,
             files: None,
@@ -120,6 +122,17 @@ pub enum CallAction {
     Speaker(bool),
     Camera(bool),
     Screen(bool),
+    /// Shows how good the connection is.
+    Numbers(bool),
+    /// A shared screen is sharp rather than smooth.
+    Sharp(bool),
+}
+
+/// What the person chose for calls on this device. The program keeps it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct CallChoices {
+    pub numbers: bool,
+    pub sharp: bool,
 }
 
 /// The one call of this device.
@@ -155,6 +168,11 @@ pub enum CallPhase {
 /// Tells the interface about a change of the call.
 pub fn set_call(call: Option<Call>, cx: &mut App) {
     cx.global_mut::<Host>().call = call;
+}
+
+/// Tells the interface about a change of these choices.
+pub fn set_call_choices(choices: CallChoices, cx: &mut App) {
+    cx.global_mut::<Host>().call_choices = choices;
 }
 
 /// Loads fonts and keys, then opens the one window. `then` runs when the window is open.
