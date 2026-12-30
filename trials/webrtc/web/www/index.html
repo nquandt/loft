@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Direct connection test</title>
+<style>
+  body { font: 17px/1.45 system-ui, sans-serif; max-width: 40rem; margin: 0 auto; padding: 1rem; }
+  #path { font-size: 2rem; font-weight: 700; padding: 1rem; border-radius: 12px; background: #ddd; color: #111; }
+  #path.direct { background: #b7e4c0; }
+  #path.relay { background: #ffd9a0; }
+  button { font: inherit; padding: .8rem 1.1rem; margin: .5rem .4rem .5rem 0; }
+  li { margin: .35rem 0; overflow-wrap: anywhere; }
+  .pass b { color: #1a7f37; }
+  .fail b { color: #c62828; }
+  ul { list-style: none; padding: 0; }
+</style>
+<h1>Direct connection test</h1>
+<p id="path">Not connected</p>
+<p id="detail"></p>
+<button id="run">Run the test</button>
+<button id="direct">Try direct again</button>
+<button id="big">Send 50 MB</button>
+<p>For mobile data: load this page on Wi-Fi, turn Wi-Fi off, then press "Run the test".</p>
+<ul id="log"></ul>
+<script type="module" src="app.js"></script>
+</html>

@@ -1,0 +1,19 @@
+[package]
+name = "native"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+webrtc-transport.workspace = true
+iroh.workspace = true
+bytes.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "net", "time", "signal", "io-std"] }
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+str0m = { version = "=0.26.0", default-features = false, features = ["rust-crypto"] }
+if-addrs = "0.13"
+axum = "0.8"
