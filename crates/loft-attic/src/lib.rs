@@ -31,6 +31,9 @@ const MAX_MAILBOXES: usize = 10_000;
 const MAX_WAITING_ROOMS: usize = 1000;
 /// A connected phone may be asleep. Without a confirmation in this time it gets a push.
 const CONFIRM_MS: u64 = 5000;
+/// Strangers may connect, because that is how a new person answers an invite. They must not take
+/// the places of the people who live here.
+const MAX_STRANGERS: usize = 64;
 
 /// First store `puts` and `deletes` as one step, then send.
 #[derive(Debug, Default)]
@@ -39,6 +42,8 @@ pub struct Effects {
     pub deletes: Vec<Vec<u8>>,
     pub sends: Vec<(DeviceId, Wire)>,
     pub pushes: Vec<Push>,
+    /// Connections to close.
+    pub drops: Vec<DeviceId>,
 }
 
 #[derive(Clone, Debug)]
@@ -65,6 +70,8 @@ struct Room {
 
 struct PeerState {
     key: ConnectionKey,
+    /// Counts up with each connection.
+    since: u64,
     person: Option<PersonId>,
     sent: HashMap<RoomId, Have>,
     has: HashMap<RoomId, Have>,
@@ -84,6 +91,7 @@ pub struct Attic {
     subscriptions: BTreeMap<DeviceId, PushSubscription>,
     peers: HashMap<DeviceId, PeerState>,
     pending: Vec<Pending>,
+    connections: u64,
     out: Effects,
 }
 
@@ -128,6 +136,7 @@ impl Attic {
             subscriptions: BTreeMap::new(),
             peers: HashMap::new(),
             pending: Vec::new(),
+            connections: 0,
             out,
         };
         for (key, value) in &rows {
@@ -181,13 +190,25 @@ impl Attic {
     }
 
     pub fn connected(&mut self, peer: Peer) {
+        self.connections += 1;
         let state = PeerState {
             key: peer.connection_key,
+            since: self.connections,
             person: None,
             sent: HashMap::new(),
             has: HashMap::new(),
         };
         self.peers.insert(peer.device, state);
+        let mut strangers: Vec<_> = self
+            .peers
+            .iter()
+            .filter(|(_, p)| p.person.is_none_or(|person| !self.is_friend(person)))
+            .map(|(device, p)| (p.since, *device))
+            .collect();
+        if strangers.len() > MAX_STRANGERS {
+            strangers.sort();
+            self.out.drops.extend(strangers.first().map(|(_, device)| *device));
+        }
     }
 
     pub fn disconnected(&mut self, device: DeviceId) {

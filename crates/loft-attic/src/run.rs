@@ -64,7 +64,7 @@ async fn settle(
     hub: Option<&Hub>,
     pusher: Option<&Pusher>,
 ) -> Result<(), loft_store::Error> {
-    let Effects { puts, deletes, sends, pushes } = attic.take_effects();
+    let Effects { puts, deletes, sends, pushes, drops } = attic.take_effects();
     let mut batch = Batch::new();
     for (key, value) in puts {
         batch.put(key, value);
@@ -76,6 +76,9 @@ async fn settle(
     if let Some(hub) = hub {
         for (to, message) in sends {
             hub.send(to, message);
+        }
+        for device in drops {
+            hub.disconnect(device);
         }
     }
     if let Some((sender, gone)) = pusher {

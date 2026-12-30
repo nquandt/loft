@@ -95,9 +95,19 @@ impl App {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn over_the_network_with_files_and_restarts() {
-    let folder = std::env::temp_dir().join(format!("loft-e2e-{}", std::process::id()));
-    std::fs::create_dir_all(&folder).unwrap();
     let (_server, relays) = relay().await;
+    whole_life("local", relays).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "uses the public relays of iroh"]
+async fn over_the_internet() {
+    whole_life("public", Relays::Public).await;
+}
+
+async fn whole_life(name: &str, relays: Relays) {
+    let folder = std::env::temp_dir().join(format!("loft-e2e-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
 
     let (link, claim) = tokio::sync::oneshot::channel();
     let options = Options { site: "https://loft.example".into(), relays: relays.clone() };

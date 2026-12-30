@@ -129,6 +129,13 @@ impl Hub {
         }
     }
 
+    /// Closes the connection of a device. Its `Disconnected` still arrives.
+    pub fn disconnect(&self, device: DeviceId) {
+        if let Some(link) = self.links.get(&device) {
+            link.task.abort();
+        }
+    }
+
     /// Ends all connections and tells the peers.
     pub async fn close(self) {
         self.net.close().await;

@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use loft_data::{DeviceId, KeyId, PersonId, RoomId, SecretKey, SignedDeviceList};
 use loft_log::Have;
-use loft_net::{ConnectionKey, ConnectionSecret, PushSubscription};
+use loft_net::{ConnectionKey, ConnectionSecret};
 use loft_people::{Asked, AtticLink, Invited, Mailbox};
 use loft_seal::{RoomKey, SealSecret};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -93,7 +93,6 @@ pub struct Attics {
 }
 
 pub type Hints = BTreeMap<DeviceId, ConnectionKey>;
-pub type Push = PushSubscription;
 
 /// What others have stored. Only for the delivery marks.
 #[derive(Default, Serialize, Deserialize)]
