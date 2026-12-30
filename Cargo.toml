@@ -10,8 +10,10 @@ edition = "2024"
 publish = false
 
 [workspace.dependencies]
+loft-client = { path = "crates/loft-client" }
 loft-data = { path = "crates/loft-data" }
 serde_json = "1"
+tokio = { version = "1", default-features = false, features = ["sync"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

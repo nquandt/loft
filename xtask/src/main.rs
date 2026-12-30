@@ -13,7 +13,7 @@ const LAYERS: &[(&str, &[&str])] = &[
     ("adapter", &[]),
     ("testkit", &[]),
     (FEATURE, &[]),
-    ("client", &[]),
+    ("client", &["loft-client"]),
     ("interface", &[]),
     ("program", &[]),
     ("e2e", &[]),
@@ -25,7 +25,7 @@ const TESTKIT: &str = "testkit";
 const TOOLS: &[&str] = &["xtask"];
 
 /// Crates that must compile for the browser.
-const WASM: &[&str] = &["loft-data", "loft-rules"];
+const WASM: &[&str] = &["loft-client", "loft-data", "loft-rules"];
 
 struct Edge {
     from: String,
