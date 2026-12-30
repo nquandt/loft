@@ -273,7 +273,10 @@ pub enum InviteState {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Device {
     pub id: [u8; 32],
+    /// What the person calls it, or `kind` as long as they did not say.
     pub label: String,
+    /// What it is, such as "iPhone". It never changes.
+    pub kind: String,
     pub this_one: bool,
     /// The devices that came in through this one.
     pub added: Vec<[u8; 32]>,
@@ -368,6 +371,11 @@ pub enum Command {
         conversation: ConversationId,
         message: MessageId,
         on: bool,
+    },
+    /// Gives one of the person's devices a name, on all of them. Without a name it is its kind again.
+    NameDevice {
+        device: [u8; 32],
+        name: String,
     },
     /// The person has seen this conversation up to its end.
     MarkRead(ConversationId),

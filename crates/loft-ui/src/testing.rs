@@ -53,6 +53,7 @@ pub const SCENES: &[&str] = &[
     "search-here",
     "pinned",
     "found",
+    "name-device",
     "remove-device",
     "add-device",
     "add-wait",
@@ -160,6 +161,7 @@ pub fn visit(loft: &mut Loft, scene: &str, window: &mut Window, cx: &mut Context
         "settings" => Some(Place::Settings),
         "add-device" => Some(Place::AddDevice),
         "notes" => loft.snapshot.notes.as_ref().map(|c| Place::Conversation(c.id)),
+        "name-device" => Some(Place::NameDevice([2; 32])),
         "remove-device" => Some(Place::Device([2; 32])),
         "add-wait" | "add-compare" | "add-done" | "add-ended" => {
             // Without asking for a code, which would replace the state of the scene.
@@ -291,6 +293,7 @@ impl Fake {
         self.snapshot.devices = vec![Device {
             id: [1; 32],
             label: "This device".into(),
+            kind: "This device".into(),
             this_one: true,
             added: vec![],
         }];
@@ -318,12 +321,14 @@ impl Fake {
         self.snapshot.devices.push(Device {
             id: [2; 32],
             label: "iPhone".into(),
+            kind: "iPhone".into(),
             this_one: false,
             added: vec![[1; 32], [3; 32]],
         });
         self.snapshot.devices.push(Device {
             id: [3; 32],
             label: "iPad".into(),
+            kind: "iPad".into(),
             this_one: false,
             added: vec![],
         });
@@ -597,12 +602,22 @@ impl Fake {
             }
             Command::AnswerAdding(true) => {
                 self.snapshot.adding = AddState::Added;
-                let device =
-                    Device { id: [9; 32], label: "Mac".into(), this_one: false, added: vec![] };
+                let device = Device {
+                    id: [9; 32],
+                    label: "Mac".into(),
+                    kind: "Mac".into(),
+                    this_one: false,
+                    added: vec![],
+                };
                 self.snapshot.devices.push(device);
             }
             Command::AnswerAdding(false) => {
                 self.snapshot.adding = AddState::Ended("You said no, so nothing was added.".into());
+            }
+            Command::NameDevice { device, name } => {
+                for it in self.snapshot.devices.iter_mut().filter(|d| d.id == device) {
+                    it.label = if name.is_empty() { it.kind.clone() } else { name.clone() };
+                }
             }
             Command::RemoveDevices { devices, words } => {
                 if words.split_whitespace().count() == 24 {

@@ -145,3 +145,42 @@ fn a_removed_device_gets_no_more_notes() {
     w.run(5);
     assert_eq!(texts(&mut w, lost), [text("before")]);
 }
+
+#[test]
+fn a_device_name_is_the_same_on_all_devices() {
+    let (mut w, _) = pair_with_words(true);
+    let desk = w.add_client();
+    join(&mut w, 0, desk, false);
+    let names = |w: &mut World, i: usize| {
+        let mut all: Vec<_> =
+            w.see(i).devices.iter().map(|d| (d.id, d.label.clone(), d.kind.clone())).collect();
+        all.sort();
+        all
+    };
+    let id = |w: &mut World, i: usize| w.see(i).devices.iter().find(|d| d.this_one).unwrap().id;
+    let (first, second) = (id(&mut w, 0), id(&mut w, desk));
+    let label = |w: &mut World, i: usize, of: [u8; 32]| {
+        w.see(i).devices.iter().find(|d| d.id == of).unwrap().label.clone()
+    };
+    let kind = w.see(0).devices.iter().find(|d| d.id == second).unwrap().kind.clone();
+    w.tell(0, Command::NameDevice { device: second, name: " Attic desk ".into() });
+    w.run(2);
+    assert_eq!(label(&mut w, desk, second), "Attic desk");
+
+    // Both change it while they are apart, and agree afterwards.
+    w.off(desk);
+    w.tell(0, Command::NameDevice { device: first, name: "Pocket".into() });
+    w.off(0);
+    w.on(desk);
+    w.tell(desk, Command::NameDevice { device: first, name: "Phone".into() });
+    w.on(0);
+    w.run(5);
+    assert_eq!(names(&mut w, 0), names(&mut w, desk));
+    assert!(["Pocket", "Phone"].contains(&label(&mut w, 0, first).as_str()));
+
+    // Without a name it is its kind again, also after a restart.
+    w.tell(desk, Command::NameDevice { device: second, name: String::new() });
+    w.run(2);
+    w.on(0);
+    assert_eq!(label(&mut w, 0, second), kind);
+}

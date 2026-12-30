@@ -1,4 +1,4 @@
-//! One device of the person, and how to shut it out.
+//! One device of the person: its name, and how to shut it out.
 
 use std::collections::BTreeSet;
 
@@ -43,6 +43,63 @@ impl Loft {
         cx.notify();
     }
 
+    pub(crate) fn name_device(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Place::NameDevice(device) = self.place else { return };
+        let Some(known) = self.snapshot.devices.iter().find(|d| d.id == device) else { return };
+        let typed = self.device_name.read(cx).text().trim().to_owned();
+        // Its kind is what it is called without a name.
+        let name = if typed == known.kind { String::new() } else { typed };
+        self.handle.send(Command::NameDevice { device, name });
+        self.go(Place::Settings, window, cx);
+    }
+
+    pub(crate) fn name_page(
+        &self,
+        id: [u8; 32],
+        wide: bool,
+        theme: Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some(device) = self.snapshot.devices.iter().find(|d| d.id == id) else {
+            return self.page("Device", wide, theme, cx, div());
+        };
+        let content = div()
+            .gap(px(16.))
+            .child(parts::title(if device.this_one { "This device" } else { "Your device" }, cx))
+            .child(
+                parts::field(&self.device_name, 10., theme).debug_selector(|| "device name".into()),
+            )
+            .child(parts::small(
+                format!(
+                    "Only your devices see this name. Leave it empty to call it {}.",
+                    device.kind
+                ),
+                theme.low,
+                cx,
+            ))
+            .child(parts::button(
+                "Save",
+                Kind::Main,
+                true,
+                theme,
+                cx,
+                cx.listener(|this, _, window, cx| this.name_device(window, cx)),
+            ))
+            .when(!device.this_one, |d| {
+                d.child(parts::button(
+                    "Remove this device",
+                    Kind::Quiet,
+                    true,
+                    theme,
+                    cx,
+                    cx.listener(move |this, _, window, cx| {
+                        this.go(Place::Device(id), window, cx);
+                    }),
+                ))
+            });
+        self.page("Device", wide, theme, cx, content)
+    }
+
     pub(crate) fn device_page(
         &self,
         id: [u8; 32],
@@ -65,7 +122,7 @@ impl Loft {
                     .items_center()
                     .gap(px(12.))
                     .child(parts::icon(
-                        if is_phone(&other.label) { "phone" } else { "laptop" },
+                        if is_phone(&other.kind) { "phone" } else { "laptop" },
                         17.,
                         theme.mid,
                     ))
@@ -92,6 +149,10 @@ impl Loft {
         let content = div()
             .gap(px(16.))
             .child(parts::title(format!("Remove “{}”?", device.label), cx))
+            // A thief can give it another name, but not another kind.
+            .when(device.label != device.kind, |d| {
+                d.child(parts::small(format!("It is: {}", device.kind), theme.mid, cx))
+            })
             .child(parts::say(
                 "It gets no new messages, and nobody accepts anything from it. When it connects again, loft erases itself there. What it already has can be read until then.",
                 theme,

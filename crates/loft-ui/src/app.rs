@@ -57,6 +57,8 @@ pub(crate) enum Place {
     Attic,
     Settings,
     AddDevice,
+    /// A device of the person, to give it a name.
+    NameDevice([u8; 32]),
     /// Another device of the person, to remove it.
     Device([u8; 32]),
 }
@@ -76,6 +78,7 @@ pub struct Loft {
     pub(crate) start: Start,
     pub(crate) adding: Adding,
     pub(crate) removing: Removing,
+    pub(crate) device_name: Entity<TextBox>,
     /// For links that a person pastes, and why the last one was refused.
     pub(crate) link: Entity<TextBox>,
     pub(crate) link_problem: Option<&'static str>,
@@ -106,7 +109,12 @@ impl Loft {
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         let link = cx.new(|cx| TextBox::new(Typing::Link, "Paste a link", window, cx));
+        let device_name = cx.new(|cx| TextBox::new(Typing::Name, "Name of the device", window, cx));
         let subscriptions = vec![
+            cx.subscribe_in(&device_name, window, |this, _, event, window, cx| match event {
+                BoxEvent::Submit => this.name_device(window, cx),
+                BoxEvent::Changed => cx.notify(),
+            }),
             cx.observe_window_appearance(window, |_, _, cx| cx.notify()),
             cx.observe_global::<Host>(|_, cx| cx.notify()),
             cx.observe_window_activation(window, |this, window, cx| {
@@ -136,6 +144,7 @@ impl Loft {
             snapshot: Arc::default(),
             handle,
             removing: Removing::default(),
+            device_name,
             place: Place::Home,
             start,
             adding: Adding::new(window, cx),
@@ -224,7 +233,9 @@ impl Loft {
                 }
             }
             Place::Conversation(id) if !known(id) => self.place = Place::Home,
-            Place::Device(id) if !new.devices.iter().any(|d| d.id == id) => {
+            Place::Device(id) | Place::NameDevice(id)
+                if !new.devices.iter().any(|d| d.id == id) =>
+            {
                 self.go(Place::Settings, window, cx);
             }
             Place::Moment if new.problem.is_some() && new.problem != old.problem => {
@@ -268,6 +279,11 @@ impl Loft {
             self.start.clear(window, cx);
         }
         self.removing = Removing::default();
+        if let Place::NameDevice(id) = place {
+            let named = self.snapshot.devices.iter().find(|d| d.id == id);
+            let name = named.map_or(String::new(), |d| d.label.clone());
+            self.device_name.update(cx, |b, cx| b.set_text(&name, window, cx));
+        }
         if place != self.place {
             self.finder = None;
             self.finder_waits = false;
@@ -324,7 +340,8 @@ impl Loft {
 
     fn behind(&self) -> Place {
         match self.place {
-            Place::AddDevice | Place::Device(_) => Place::Settings,
+            Place::AddDevice | Place::NameDevice(_) => Place::Settings,
+            Place::Device(id) => Place::NameDevice(id),
             _ => Place::Home,
         }
     }
@@ -339,6 +356,7 @@ impl Loft {
             | Place::BeforeContact
             | Place::Attic
             | Place::AddDevice
+            | Place::NameDevice(_)
             | Place::Device(_) => false,
         };
         match self.snapshot.stage {
@@ -590,6 +608,7 @@ impl Loft {
             Place::Attic => self.attic_page(wide, theme, cx),
             Place::Settings => self.settings_page(wide, theme, cx),
             Place::AddDevice => self.add_device_page(wide, theme, cx),
+            Place::NameDevice(id) => self.name_page(id, wide, theme, cx),
             Place::Device(id) => self.device_page(id, wide, theme, cx),
         }
     }

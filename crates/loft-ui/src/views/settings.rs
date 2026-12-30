@@ -47,25 +47,50 @@ impl Loft {
                 cx.listener(move |this, _, window, cx| this.go(place, window, cx)),
             )
         };
-        let devices = snapshot.devices.iter().map(|device| {
-            let shown = row(
-                Some(if is_phone(&device.label) { "phone" } else { "laptop" }),
-                device.label.clone().into(),
-                device.this_one.then_some("This device"),
-            );
+        let devices = snapshot.devices.iter().enumerate().map(|(ix, device)| {
             let id = device.id;
-            shown.when(!device.this_one, |d| {
-                d.child(parts::button(
-                    "Remove",
-                    Kind::Quiet,
-                    true,
-                    theme,
-                    cx,
-                    cx.listener(move |this, _, window, cx| {
-                        this.go(Place::Device(id), window, cx);
-                    }),
+            let note = if device.this_one {
+                "This device"
+            } else if device.label != device.kind {
+                &device.kind
+            } else {
+                ""
+            };
+            div()
+                .flex()
+                .items_center()
+                .gap(px(12.))
+                .text_size(size)
+                .line_height(line)
+                .child(parts::icon(
+                    if is_phone(&device.kind) { "phone" } else { "laptop" },
+                    17.,
+                    theme.mid,
                 ))
-            })
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(div().truncate().child(device.label.clone()))
+                        .when(!note.is_empty(), |d| {
+                            d.child(parts::small(note.to_owned(), theme.low, cx))
+                        }),
+                )
+                .child(
+                    parts::button(
+                        "Edit",
+                        Kind::Quiet,
+                        true,
+                        theme,
+                        cx,
+                        cx.listener(move |this, _, window, cx| {
+                            this.go(Place::NameDevice(id), window, cx);
+                        }),
+                    )
+                    .id(("edit device", ix))
+                    .aria_label(format!("Edit {}", device.label))
+                    .debug_selector(move || format!("edit device {ix}")),
+                )
         });
         let content = div()
             .gap(px(24.))

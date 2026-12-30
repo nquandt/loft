@@ -31,6 +31,12 @@ pub enum Own {
     /// Something for the person's notes: a `loft_chat::Payload` in bytes. Versions that do not know
     /// it skip it.
     Note(Vec<u8>),
+    /// What the person calls one of their devices. An empty name takes it back. The latest counts.
+    DeviceName {
+        device: DeviceId,
+        name: String,
+        at_ms: u64,
+    },
 }
 
 pub struct Room {

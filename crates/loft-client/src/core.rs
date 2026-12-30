@@ -85,6 +85,8 @@ pub struct Core {
     adding: Option<Adding>,
     adding_since: Option<u64>,
     name: String,
+    /// With the time of each name.
+    device_names: HashMap<DeviceId, (u64, String)>,
     attics: Attics,
     hints: Hints,
     /// Names from invites. They count until the person's own entry arrives.
@@ -161,6 +163,7 @@ impl Core {
             adding: read(rows::ADDING).and_then(|v| rows::decode(&v)),
             adding_since: None,
             name: String::new(),
+            device_names: HashMap::new(),
             attics: read(rows::ATTICS).and_then(|v| rows::decode(&v)).unwrap_or_default(),
             card_names: read(rows::CARD_NAMES).and_then(|v| rows::decode(&v)).unwrap_or_default(),
             hints: read(rows::HINTS).and_then(|v| rows::decode(&v)).unwrap_or_default(),
@@ -360,6 +363,15 @@ impl Core {
                     && room.chat.pinned().contains(&message) != on
                 {
                     self.say(id, &Payload::Pin { message, on });
+                }
+            }
+            Command::NameDevice { device, name } => {
+                let (device, name) = (DeviceId(device), short(name.trim(), 40, 100));
+                let old = self.device_names.get(&device);
+                if self.me.is_some() && old.map_or("", |(_, name)| name) != name {
+                    // Also if the clock of the device that wrote the last one is ahead.
+                    let at_ms = self.now.max(old.map_or(0, |(at, _)| at.saturating_add(1)));
+                    self.tell_own(&Own::DeviceName { device, name, at_ms });
                 }
             }
             Command::SendFiles { conversation, files } => {
@@ -960,6 +972,14 @@ impl Core {
                     if with != me && !self.rooms.contains_key(&room) {
                         self.rooms.insert(room, Room::new(room, me, Some(with)));
                         self.offer_room(room);
+                    }
+                }
+                Own::DeviceName { device, name, at_ms } => {
+                    // Two names of the same moment: the same one wins everywhere.
+                    let new = (at_ms, short(&name, 40, 100));
+                    let old = self.device_names.entry(device).or_default();
+                    if new > *old {
+                        *old = new;
                     }
                 }
                 // The room keeps these itself.
@@ -1711,7 +1731,11 @@ impl Core {
                 .map(|d| Device {
                     id: d.device.0,
                     added: added(d.device),
-                    label: d.label,
+                    label: match self.device_names.get(&d.device) {
+                        Some((_, name)) if !name.is_empty() => name.clone(),
+                        _ => d.label.clone(),
+                    },
+                    kind: d.label,
                     this_one: d.device == mine,
                 })
                 .collect(),

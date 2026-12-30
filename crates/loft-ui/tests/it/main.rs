@@ -679,6 +679,9 @@ fn notes_are_a_conversation_with_nobody(cx: &mut TestAppContext) {
 #[gpui::test]
 fn calls_have_choices(cx: &mut TestAppContext) {
     let mut kim = Person::new("settings", WIDE, cx);
+    // High enough for the whole page.
+    kim.cx.simulate_resize(size(px(1000.), px(1600.)));
+    kim.settle();
     kim.sees_no("Show");
     let done: Rc<RefCell<Vec<CallAction>>> = Rc::default();
     let log = done.clone();
@@ -688,7 +691,6 @@ fn calls_have_choices(cx: &mut TestAppContext) {
     kim.settle();
     kim.tap("Show");
     kim.tap("Make it sharp");
-    // One at a time, so that both fit on this screen.
     for (numbers, name) in [(true, "Hide"), (false, "Make it smooth")] {
         let choices = loft_ui::CallChoices { numbers, sharp: !numbers };
         kim.cx.update(|_, cx| loft_ui::set_call_choices(choices, cx));
@@ -863,4 +865,32 @@ fn before_there_is_a_person_the_browser_keeps_its_keys(cx: &mut TestAppContext) 
     sam.keys("cmd-k");
     sam.keys("cmd-f");
     sam.sees_no("finder");
+}
+
+#[gpui::test]
+fn a_device_gets_a_name_and_keeps_its_kind(cx: &mut TestAppContext) {
+    let mut kim = Person::new("name-device", PHONE, cx);
+    let device = |kim: &Person| {
+        let all = kim.client.snapshot().devices.clone();
+        let it = all.iter().find(|d| d.id == [2; 32]).unwrap();
+        (it.label.clone(), it.kind.clone())
+    };
+    kim.tap("device name");
+    kim.keys("cmd-a");
+    kim.write("  Pocket ");
+    kim.tap("Save");
+    kim.sees("Add another device");
+    assert_eq!(device(&kim), ("Pocket".into(), "iPhone".into()));
+    kim.tap("edit device 1");
+    kim.tap("Remove this device");
+    kim.sees("title Remove “Pocket”?");
+    kim.tap("Back");
+    kim.tap("device name");
+    kim.keys("cmd-a backspace");
+    kim.tap("Save");
+    assert_eq!(device(&kim).0, "iPhone");
+    // This one has a name too, but only the others can remove it.
+    kim.tap("edit device 0");
+    kim.sees("Save");
+    kim.sees_no("Remove this device");
 }
