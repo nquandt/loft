@@ -42,6 +42,7 @@ export function createCall({ send, sendFrame, onState = () => {}, iceServers = [
   let reason = null;
   let last = null;
   let sink = '';
+  let earpiece = null; // of this phone
   let shown = '';
 
   function publish() {
@@ -53,7 +54,7 @@ export function createCall({ send, sendFrame, onState = () => {}, iceServers = [
       micPaused: now?.micPaused ?? false,
       peerMic: now?.peerMic ?? true,
       seconds: now?.talks ? Math.floor((Date.now() - now.talks) / 1000) : 0,
-      speaker: now?.earpiece ? sink === '' : null,
+      speaker: now?.mic && earpiece ? sink === '' : null,
       reason,
     };
     const text = JSON.stringify(state);
@@ -68,6 +69,8 @@ export function createCall({ send, sendFrame, onState = () => {}, iceServers = [
       id, phase, peer, muted: false, micPaused: false, peerMic: true, mic: null, stream: null, pc: null, relay: null,
       offers: false, waiting: [], since: Date.now(), heard: 0, relayed: 0, noDirect: 0, tried: 0, ticked: Date.now(),
       frames: 0, ticks: 0, packets: 0, arrived: 0, deaf: false,
+      // They exist from the start, so a tap can choose their output before there is sound.
+      direct: new Audio(), fallback: new Audio(), headset: null, chose: false,
     };
     now.timer = setInterval(tick, TICK, now);
     return now;
@@ -85,9 +88,10 @@ export function createCall({ send, sendFrame, onState = () => {}, iceServers = [
     call.pc?.close();
     call.relay?.close();
     call.stream?.getTracks().forEach((track) => track.stop());
-    for (const player of [call.direct, call.fallback]) player?.pause();
+    for (const player of [call.direct, call.fallback]) player.pause();
     call.lock?.then((lock) => lock?.release());
     document.removeEventListener('visibilitychange', wake);
+    document.removeEventListener('touchend', tapped, true);
     if (navigator.audioSession) navigator.audioSession.type = 'auto';
     publish();
   }
@@ -98,6 +102,7 @@ export function createCall({ send, sendFrame, onState = () => {}, iceServers = [
     if (navigator.audioSession) navigator.audioSession.type = 'play-and-record';
     keepAwake();
     document.addEventListener('visibilitychange', wake);
+    document.addEventListener('touchend', tapped, true);
     call.mic = microphone().then((stream) => record(call, stream));
     return call.mic.then(() => now === call, (error) => {
       console.warn('microphone:', error);
@@ -129,9 +134,38 @@ export function createCall({ send, sendFrame, onState = () => {}, iceServers = [
 
   // An iPhone lists its outputs from iOS 26 on, and only while the microphone is on.
   async function findEarpiece(call) {
-    const outputs = 'setSinkId' in Audio.prototype ? await navigator.mediaDevices?.enumerateDevices() : [];
-    call.earpiece = outputs?.find((it) => it.kind === 'audiooutput' && /receiver|earpiece/i.test(it.label))?.deviceId;
-    if (now === call) publish();
+    if (!('setSinkId' in Audio.prototype)) return;
+    const devices = await navigator.mediaDevices?.enumerateDevices().catch(() => null) ?? [];
+    if (now !== call) return;
+    earpiece = devices.find((it) => it.kind === 'audiooutput' && /receiver|earpiece/i.test(it.label))?.deviceId;
+    // A phone has one microphone of its own. The sound stays in a headset.
+    call.headset = devices.filter((it) => it.kind === 'audioinput').length > 1;
+    startOnEarpiece(call);
+    publish();
+  }
+
+  /** Like any phone call. Once there is sound, only the person changes the output. */
+  function startOnEarpiece(call) {
+    // Not before it is known that there is no headset.
+    if (!earpiece || sink || call.headset !== false || call.chose || call.phase === 'talking') return;
+    playOn(call, earpiece);
+  }
+
+  // Browsers refuse a new output long after a tap, such as after a slow answer to the
+  // question about the microphone. Then the next tap tries again.
+  function tapped() {
+    if (now) startOnEarpiece(now);
+  }
+
+  function playOn(call, output) {
+    sink = output;
+    publish();
+    Promise.all([call.direct, call.fallback].map((player) => player.setSinkId(output))).catch((error) => {
+      console.warn('output:', error);
+      if (now !== call || sink !== output) return;
+      sink = '';
+      publish();
+    });
   }
 
   // An iPhone that locks itself may take the microphone away.
@@ -168,7 +202,7 @@ export function createCall({ send, sendFrame, onState = () => {}, iceServers = [
     pc.onicecandidate = ({ candidate }) => {
       if (candidate && now === call) send({ kind: 'candidate', call: call.id, candidate: candidate.toJSON() });
     };
-    pc.ontrack = ({ track }) => { call.direct = play(new MediaStream([track])); };
+    pc.ontrack = ({ track }) => { play(call.direct, new MediaStream([track])); };
     pc.onconnectionstatechange = () => {
       if (pc.connectionState === 'connected') { call.arrived = Date.now(); call.deaf = false; } else call.noDirect ||= Date.now();
       tick(call);
@@ -189,13 +223,9 @@ export function createCall({ send, sendFrame, onState = () => {}, iceServers = [
     if (now === call) end('failed');
   };
 
-  function play(stream) {
-    const player = new Audio();
+  function play(player, stream) {
     player.srcObject = stream;
-    // Browsers can refuse this long after a tap. Then it is the speaker, and the button says so.
-    if (sink) player.setSinkId(sink).catch(() => { sink = ''; publish(); });
     player.play().catch((error) => console.warn('sound:', error));
-    return player;
   }
 
   const connected = (call) => call.pc?.connectionState === 'connected';
@@ -242,7 +272,7 @@ export function createCall({ send, sendFrame, onState = () => {}, iceServers = [
     if (works(call)) call.relay?.send(false);
     else if (call.deaf || time - call.noDirect > wait) relay(call)?.send(true);
     // While a path dies, the same words can arrive on both.
-    if (call.direct) call.direct.muted = hearsRelay(call);
+    call.direct.muted = hearsRelay(call);
     if (call.phase === 'connecting' && (connected(call) || hearsRelay(call))) {
       call.phase = 'talking';
       call.talks = Date.now();
@@ -264,8 +294,7 @@ export function createCall({ send, sendFrame, onState = () => {}, iceServers = [
       const { ready } = call.relay;
       ready.then((stream) => {
         if (now !== call || !stream) return;
-        call.fallback?.pause();
-        call.fallback = play(stream);
+        play(call.fallback, stream);
       }, failed(call));
     }
     return call.relay;
@@ -356,16 +385,9 @@ export function createCall({ send, sendFrame, onState = () => {}, iceServers = [
     },
     /** The speaker or the earpiece of a phone. Inside a tap. Does nothing where there is no choice. */
     speaker(on) {
-      if (!now?.earpiece) return;
-      sink = on ? '' : now.earpiece;
-      for (const player of [now.direct, now.fallback]) {
-        player?.setSinkId(sink).catch((error) => {
-          console.warn('output:', error);
-          sink = '';
-          publish();
-        });
-      }
-      publish();
+      if (!now || !earpiece) return;
+      now.chose = true;
+      playOn(now, on ? '' : earpiece);
     },
     signal(message) {
       queue = queue.then(() => handle(message)).catch((error) => failed(now)(error));
