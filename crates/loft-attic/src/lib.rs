@@ -86,6 +86,8 @@ struct PeerState {
     /// Counts up with each connection.
     since: u64,
     person: Option<PersonId>,
+    /// The list with which it said so.
+    shown: Option<SignedDeviceList>,
     /// Waits until the person is a friend of the owner.
     push: Option<PushSubscription>,
     /// Rooms that this device offered and that were not wanted then.
@@ -245,6 +247,7 @@ impl Attic {
             key: peer.connection_key,
             since: self.connections,
             person: None,
+            shown: None,
             push: None,
             ignored: BTreeSet::new(),
             sent: HashMap::new(),
@@ -337,6 +340,7 @@ impl Attic {
             | Wire::ShareAttics { .. }
             | Wire::Call { .. }
             | Wire::AddDevice(_)
+            | Wire::Removed { .. }
             | Wire::FileHave { .. } => {}
             message @ (Wire::FileOffer { .. }
             | Wire::FileWant { .. }
@@ -420,8 +424,44 @@ impl Attic {
         let Some(list) = signed.open().filter(|list| list.contains(from)) else { return };
         if let Some(peer) = self.peers.get_mut(&from) {
             peer.person = Some(list.person);
+            peer.shown = Some(signed.clone());
         }
-        self.offer_all(from, list.person);
+        if !self.refuse_if_gone(from) {
+            self.offer_all(from, list.person);
+        }
+    }
+
+    /// A removed device can still show the list from before, so what the rooms say counts too. It is
+    /// a stranger from then on, and learns why.
+    fn refuse_if_gone(&mut self, device: DeviceId) -> bool {
+        let Some(peer) = self.peers.get(&device) else { return false };
+        let (Some(person), Some(shown)) = (peer.person, &peer.shown) else { return false };
+        let newer = self.rooms.values().find_map(|room| {
+            let (_, signed) = room.members.list(person)?;
+            (!room.members.admits(person, device, shown)).then(|| signed.root())?
+        });
+        let Some(devices) = newer else { return false };
+        if let Some(peer) = self.peers.get_mut(&device) {
+            peer.person = None;
+            peer.shown = None;
+            peer.push = None;
+        }
+        self.push_gone(device);
+        self.send(device, Wire::Removed { devices });
+        true
+    }
+
+    /// After news about the devices in a room.
+    fn shut_out(&mut self, id: RoomId) {
+        for device in self.peers.keys().copied().collect::<Vec<_>>() {
+            self.refuse_if_gone(device);
+        }
+        let Some(room) = self.rooms.get(&id) else { return };
+        let gone: Vec<_> =
+            self.subscriptions.keys().copied().filter(|d| room.members.is_gone(*d)).collect();
+        for device in gone {
+            self.push_gone(device);
+        }
     }
 
     fn claimed(&mut self, from: DeviceId, secret: &[u8; 32]) {
@@ -593,6 +633,9 @@ impl Attic {
         self.send(from, Wire::Have { rooms: vec![(id, have)] });
         if new.is_empty() {
             return;
+        }
+        if new.iter().any(|entry| entry.header().body.kind == Body::CONTROL) {
+            self.shut_out(id);
         }
         if was_empty {
             // People who just became friends of the owner may keep their own room here too.

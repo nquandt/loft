@@ -10,9 +10,13 @@ use crate::world::World;
 
 /// Kim and Sam, who have met. Everyone reaches everyone.
 fn pair(attic: bool) -> World {
+    pair_with_words(attic).0
+}
+
+pub fn pair_with_words(attic: bool) -> (World, String) {
     let mut w = World::new(2);
     w.direct = true;
-    w.create(0, "Kim");
+    let words = w.create(0, "Kim");
     if attic {
         w.claim(0);
     } else {
@@ -20,7 +24,7 @@ fn pair(attic: bool) -> World {
     }
     w.create(1, "Sam");
     w.meet(0, 1);
-    w
+    (w, words)
 }
 
 fn show(w: &mut World, i: usize) -> String {
@@ -52,7 +56,7 @@ fn ended(w: &mut World, i: usize) -> String {
 }
 
 /// `old` lets a fresh client in. `shows` says who shows the code.
-fn join(w: &mut World, old: usize, new: usize, new_shows: bool) {
+pub fn join(w: &mut World, old: usize, new: usize, new_shows: bool) {
     let (shows, scans) = if new_shows { (new, old) } else { (old, new) };
     let link = show(w, shows);
     scan(w, scans, &link);

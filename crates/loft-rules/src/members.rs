@@ -6,8 +6,9 @@ use loft_data::{
 
 /// Who belongs to a room, read from its entries. Feed it each entry in the order of the log.
 ///
-/// Only additions of devices exist so far: a removed device can still write in a room. The result does not depend on the order in which
-/// unrelated entries arrive, because the devices of all valid lists count.
+/// A removed device keeps its place as an author: refusing its entries here would split the log,
+/// because others may have written after them. It is shut out where devices meet (`admits`), and by
+/// a new room key. So the result does not depend on the order in which unrelated entries arrive.
 #[derive(Clone, Debug, Default)]
 pub struct Members {
     people: BTreeMap<PersonId, Member>,
@@ -17,7 +18,10 @@ pub struct Members {
 struct Member {
     newest: DeviceList,
     signed: SignedDeviceList,
+    /// Everyone who was ever listed.
     devices: BTreeMap<DeviceId, SealKey>,
+    /// Those of the newest list, and of others with the same number.
+    current: BTreeMap<DeviceId, SealKey>,
 }
 
 impl Members {
@@ -67,12 +71,47 @@ impl Members {
             member.devices.entry(new.device).or_insert(new.seal_key);
         }
         if list.adds_to(&member.newest) {
+            let before = member.newest.number;
             member.signed = member.signed.join(signed);
-            member.newest = member.signed.open().unwrap_or(list);
+            member.newest = member.signed.open().unwrap_or_else(|| list.clone());
+            if member.newest.number > before {
+                member.current.clear();
+            }
+        }
+        let same = (list.number == member.newest.number).then_some(&list.devices);
+        for new in member.newest.devices.iter().chain(same.into_iter().flatten()) {
+            // The first key that came for a device stays its key.
+            if let Some(key) = member.devices.get(&new.device) {
+                member.current.insert(new.device, *key);
+            }
         }
         true
     }
 
+    /// Whether `device`, which shows the list `shown`, belongs to `person` as far as this room
+    /// knows. A removed device can still show the list from before.
+    pub fn admits(&self, person: PersonId, device: DeviceId, shown: &SignedDeviceList) -> bool {
+        self.people.get(&person).is_some_and(|member| !member.signed.shuts_out(device, shown))
+    }
+
+    /// Was it a device of a member, and is it no more?
+    pub fn is_gone(&self, device: DeviceId) -> bool {
+        self.people.values().any(|m| m.devices.contains_key(&device)) && !self.is_current(device)
+    }
+
+    fn is_current(&self, device: DeviceId) -> bool {
+        self.people.values().any(|m| m.current.contains_key(&device))
+    }
+
+    /// Keys of devices that are gone. A key that someone here still uses is not among them,
+    /// whatever a removed device claimed.
+    pub fn gone_keys(&self) -> Vec<SealKey> {
+        let current = self.seal_keys();
+        let all = self.people.values().flat_map(|m| m.devices.values().copied());
+        all.filter(|key| !current.contains(key)).collect()
+    }
+
+    /// Who wrote it. Also for a device that is gone.
     pub fn person_of(&self, device: DeviceId) -> Option<PersonId> {
         self.people.iter().find(|(_, m)| m.devices.contains_key(&device)).map(|(id, _)| *id)
     }
@@ -85,8 +124,13 @@ impl Members {
         self.people.contains_key(&person)
     }
 
-    pub fn devices(&self, person: PersonId) -> impl Iterator<Item = DeviceId> + '_ {
+    /// All authors of this person, with those that are gone.
+    pub fn authors(&self, person: PersonId) -> impl Iterator<Item = DeviceId> + '_ {
         self.people.get(&person).into_iter().flat_map(|m| m.devices.keys().copied())
+    }
+
+    pub fn devices(&self, person: PersonId) -> impl Iterator<Item = DeviceId> + '_ {
+        self.people.get(&person).into_iter().flat_map(|m| m.current.keys().copied())
     }
 
     pub fn list(&self, person: PersonId) -> Option<(&DeviceList, &SignedDeviceList)> {
@@ -96,19 +140,12 @@ impl Members {
     /// The devices and the recovery key of one member.
     pub fn seal_keys_of(&self, person: PersonId) -> Vec<SealKey> {
         let member = self.people.get(&person);
-        member
-            .into_iter()
-            .flat_map(|m| m.devices.values().copied().chain([m.newest.recovery]))
-            .collect()
+        member.into_iter().flat_map(Member::seal_keys).collect()
     }
 
     /// Everyone to whom a new room key must be sealed.
     pub fn seal_keys(&self) -> Vec<SealKey> {
-        let mut keys: Vec<_> = self
-            .people
-            .values()
-            .flat_map(|m| m.devices.values().copied().chain([m.newest.recovery]))
-            .collect();
+        let mut keys: Vec<_> = self.people.values().flat_map(Member::seal_keys).collect();
         keys.sort();
         keys.dedup();
         keys
@@ -117,8 +154,12 @@ impl Members {
 
 impl Member {
     fn new(list: DeviceList, signed: SignedDeviceList) -> Self {
-        let devices = list.devices.iter().map(|d| (d.device, d.seal_key)).collect();
-        Self { newest: list, signed, devices }
+        let devices: BTreeMap<_, _> = list.devices.iter().map(|d| (d.device, d.seal_key)).collect();
+        Self { newest: list, signed, current: devices.clone(), devices }
+    }
+
+    fn seal_keys(&self) -> impl Iterator<Item = SealKey> + '_ {
+        self.current.values().copied().chain([self.newest.recovery])
     }
 }
 

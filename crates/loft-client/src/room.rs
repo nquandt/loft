@@ -33,7 +33,8 @@ pub struct Room {
     /// The other person. `None` for the own room.
     pub with: Option<PersonId>,
     me: PersonId,
-    keys: HashMap<KeyId, (Position, RoomKey)>,
+    /// Each with where it first appeared, and who wrote it there.
+    keys: HashMap<KeyId, (Position, DeviceId, RoomKey)>,
     /// To whom each key is sealed already.
     covered: HashMap<KeyId, BTreeSet<SealKey>>,
     locked: Vec<Entry>,
@@ -95,9 +96,9 @@ impl Room {
                 };
                 self.covered.entry(id).or_default().extend(sealed.iter().map(|s| s.to));
                 let position = entry.position();
-                if let Some((first, _)) = self.keys.get_mut(&id) {
+                if let Some((first, author, _)) = self.keys.get_mut(&id) {
                     if history_order(&position, first).is_lt() {
-                        *first = position;
+                        (*first, *author) = (position, header.device);
                     }
                     return;
                 }
@@ -105,7 +106,7 @@ impl Room {
                     RoomKey::open_from(self.log.room(), header.device, id, &sealed, secret)
                 });
                 if let Some(key) = key {
-                    self.keys.insert(id, (position, key));
+                    self.keys.insert(id, (position, header.device, key));
                     for entry in std::mem::take(&mut self.locked) {
                         self.apply(&entry, secrets);
                     }
@@ -122,7 +123,7 @@ impl Room {
         let sealed: Option<Sealed> = rows::decode(&header.body.data);
         let known = sealed.as_ref().and_then(|s| self.keys.get(&s.key));
         let plain = match (&sealed, known) {
-            (Some(sealed), Some((_, key))) => key.open(header.room, header.device, sealed),
+            (Some(sealed), Some((_, _, key))) => key.open(header.room, header.device, sealed),
             (Some(_), None) => {
                 self.locked.push(entry.clone());
                 if self.with.is_some() {
@@ -146,12 +147,27 @@ impl Room {
         std::mem::take(&mut self.own)
     }
 
+    /// The newest key that no removed device has.
     fn current_key(&self) -> Option<&RoomKey> {
-        self.keys.values().max_by(|(a, _), (b, _)| history_order(a, b)).map(|(_, key)| key)
+        let gone = self.members.gone_keys();
+        let safe = |id: &KeyId, author: &DeviceId| {
+            !self.members.is_gone(*author)
+                && self.covered.get(id).is_none_or(|to| gone.iter().all(|key| !to.contains(key)))
+        };
+        self.keys
+            .iter()
+            .filter(|(id, (_, author, _))| safe(id, author))
+            .max_by(|(_, (a, ..)), (_, (b, ..))| history_order(a, b))
+            .map(|(_, (_, _, key))| key)
+    }
+
+    /// Before anything is written here: removed devices have every key that this one knows.
+    pub fn needs_new_key(&self) -> bool {
+        !self.keys.is_empty() && self.current_key().is_none()
     }
 
     pub fn can_write(&self) -> bool {
-        self.current_key().is_some()
+        !self.keys.is_empty()
     }
 
     /// Seals `plain` with the newest room key.
@@ -180,7 +196,7 @@ impl Room {
             return Some(body);
         }
         let wanted = self.members.seal_keys_of(me.person);
-        for (id, (_, key)) in &self.keys {
+        for (id, (_, _, key)) in &self.keys {
             let covered = self.covered.entry(*id).or_default();
             let missing: Vec<_> =
                 wanted.iter().copied().filter(|to| !covered.contains(to)).collect();
@@ -193,7 +209,7 @@ impl Room {
         }
         if self.with.is_some()
             && !name.is_empty()
-            && self.can_write()
+            && self.current_key().is_some()
             && self.chat.name(me.person) != Some(name)
         {
             return self.seal(device.device(), &Payload::Name(name.into()).to_bytes()?, random);
@@ -238,8 +254,9 @@ impl Room {
 
     /// For the service worker.
     pub fn push_room(&self, name: String) -> PushRoom {
-        let others = self.with.into_iter().flat_map(|p| self.members.devices(p)).collect();
-        let mut keys: Vec<_> = self.keys.iter().map(|(id, (_, key))| (*id, key.clone())).collect();
+        let others = self.with.into_iter().flat_map(|p| self.members.authors(p)).collect();
+        let mut keys: Vec<_> =
+            self.keys.iter().map(|(id, (_, _, key))| (*id, key.clone())).collect();
         keys.sort_by_key(|(id, _)| *id);
         PushRoom { name, others, keys }
     }

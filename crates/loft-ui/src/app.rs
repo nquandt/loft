@@ -24,6 +24,7 @@ use crate::{
     viewer::{Closed, Viewer},
     views::{
         adding::{Adding, is_add_link},
+        device::Removing,
         start::Start,
     },
 };
@@ -55,6 +56,8 @@ pub(crate) enum Place {
     Attic,
     Settings,
     AddDevice,
+    /// Another device of the person, to remove it.
+    Device([u8; 32]),
 }
 
 /// Waits until the person has read what others can see.
@@ -71,6 +74,7 @@ pub struct Loft {
     pub(crate) place: Place,
     pub(crate) start: Start,
     pub(crate) adding: Adding,
+    pub(crate) removing: Removing,
     /// For links that a person pastes, and why the last one was refused.
     pub(crate) link: Entity<TextBox>,
     pub(crate) link_problem: Option<&'static str>,
@@ -127,6 +131,7 @@ impl Loft {
         let mut this = Self {
             snapshot: Arc::default(),
             handle,
+            removing: Removing::default(),
             place: Place::Home,
             start,
             adding: Adding::new(window, cx),
@@ -209,6 +214,9 @@ impl Loft {
                 }
             }
             Place::Conversation(id) if !known(id) => self.place = Place::Home,
+            Place::Device(id) if !new.devices.iter().any(|d| d.id == id) => {
+                self.go(Place::Settings, window, cx);
+            }
             Place::Moment if new.problem.is_some() && new.problem != old.problem => {
                 self.known = None;
                 self.place = Place::New;
@@ -245,6 +253,11 @@ impl Loft {
         } else if self.place == Place::AddDevice {
             self.handle.send(Command::StopAddCode);
         }
+        if let Place::Device(_) = self.place {
+            // The words must not stay on the screen.
+            self.start.clear(window, cx);
+        }
+        self.removing = Removing::default();
         self.place = place;
         self.copied = None;
         self.link_problem = None;
@@ -286,7 +299,10 @@ impl Loft {
     }
 
     fn behind(&self) -> Place {
-        if self.place == Place::AddDevice { Place::Settings } else { Place::Home }
+        match self.place {
+            Place::AddDevice | Place::Device(_) => Place::Settings,
+            _ => Place::Home,
+        }
     }
 
     /// A restart now would lose nothing: no draft, no secret on the screen, nothing half done.
@@ -298,7 +314,8 @@ impl Loft {
             | Place::Invite(_)
             | Place::BeforeContact
             | Place::Attic
-            | Place::AddDevice => false,
+            | Place::AddDevice
+            | Place::Device(_) => false,
         };
         match self.snapshot.stage {
             Stage::Ready => {
@@ -548,6 +565,7 @@ impl Loft {
             Place::Attic => self.attic_page(wide, theme, cx),
             Place::Settings => self.settings_page(wide, theme, cx),
             Place::AddDevice => self.add_device_page(wide, theme, cx),
+            Place::Device(id) => self.device_page(id, wide, theme, cx),
         }
     }
 

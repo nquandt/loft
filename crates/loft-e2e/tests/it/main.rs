@@ -2,6 +2,7 @@ mod adding;
 mod calls;
 mod files;
 mod real;
+mod removing;
 mod unusual;
 mod world;
 

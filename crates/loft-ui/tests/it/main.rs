@@ -224,13 +224,43 @@ fn a_pasted_link_adds_a_device_without_a_further_tap(cx: &mut TestAppContext) {
     kim.tap("Paste a link");
     kim.wait(600);
     kim.sees("title Add this device?");
-    assert_eq!(kim.client.snapshot().devices.len(), 2, "not before the yes");
+    assert_eq!(kim.client.snapshot().devices.len(), 3, "not before the yes");
     kim.tap("Add");
     kim.sees("title Your device is in");
-    assert_eq!(kim.client.snapshot().devices.len(), 3);
+    assert_eq!(kim.client.snapshot().devices.len(), 4);
     kim.tap("Done");
     kim.sees("Add another device");
     assert_eq!(adding(&kim), AddState::None);
+}
+
+#[gpui::test]
+fn the_words_remove_a_device_and_what_it_added(cx: &mut TestAppContext) {
+    for too in [false, true] {
+        let mut kim = Person::new("remove-device", PHONE, cx);
+        kim.sees("title Remove “iPhone”?");
+        kim.tap("Remove it");
+        assert_eq!(kim.client.snapshot().devices.len(), 3, "not without words");
+        kim.tap("words");
+        kim.write("hello");
+        kim.cx.update(|_, cx| {
+            cx.write_clipboard(ClipboardKind::Standard, ClipboardItem::new_string(String::new()));
+        });
+        kim.tap("Paste");
+        kim.tap("Remove it");
+        assert!(kim.client.snapshot().problem.is_some());
+        kim.sees("title Remove “iPhone”?");
+        if too {
+            kim.tap("Remove too");
+            kim.sees("Keep it");
+        }
+        let item = ClipboardItem::new_string("word\n".repeat(24));
+        kim.cx.update(|_, cx| cx.write_clipboard(ClipboardKind::Standard, item));
+        kim.tap("Paste");
+        kim.tap("Remove it");
+        kim.sees("Add another device");
+        assert_eq!(kim.client.snapshot().devices.len(), if too { 1 } else { 2 });
+        assert_eq!(kim.client.snapshot().problem, None);
+    }
 }
 
 #[gpui::test]
@@ -240,7 +270,7 @@ fn a_no_adds_nothing_and_leaving_the_page_ends_the_code(cx: &mut TestAppContext)
     kim.wait(600);
     kim.tap("The words are different");
     kim.sees("title That did not work");
-    assert_eq!(kim.client.snapshot().devices.len(), 2);
+    assert_eq!(kim.client.snapshot().devices.len(), 3);
     kim.tap("Show a new code");
     kim.sees("qr");
     kim.tap("Back");

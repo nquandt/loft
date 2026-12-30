@@ -250,6 +250,8 @@ pub struct Device {
     pub id: [u8; 32],
     pub label: String,
     pub this_one: bool,
+    /// The devices that came in through this one.
+    pub added: Vec<[u8; 32]>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -288,6 +290,12 @@ pub enum Command {
         device_label: String,
     },
     WordsSaved,
+    /// Shuts these devices out for good. Only the 24 words can do that, so that a stolen device
+    /// cannot throw out the others.
+    RemoveDevices {
+        devices: Vec<[u8; 32]>,
+        words: String,
+    },
     /// Makes an invite link. The result appears in `invites`.
     Invite,
     CancelInvite(InviteId),

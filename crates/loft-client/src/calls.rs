@@ -74,6 +74,17 @@ impl Core {
     }
 
     /// From a device of the other side.
+    /// Its person removed the device.
+    pub(crate) fn end_calls_with(&mut self, device: DeviceId) {
+        let with = |call: &&Call| match &call.with {
+            With::Device(other) => *other == device,
+            With::Ringing(others) => others.contains(&device),
+        };
+        for id in self.calls.0.iter().filter(with).map(|call| call.id).collect::<Vec<_>>() {
+            self.called(device, id, end("lost"));
+        }
+    }
+
     pub(crate) fn called(&mut self, from: DeviceId, id: CallId, signal: CallSignal) {
         let Some(person) = self.peers.get(&from).and_then(|peer| peer.person) else { return };
         let known = self.calls.0.iter().position(|call| call.id == id);

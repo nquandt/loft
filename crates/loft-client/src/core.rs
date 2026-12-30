@@ -62,6 +62,8 @@ pub(crate) struct PeerState {
     /// The addresses of other devices that this one was told.
     told: Hints,
     told_attics: Vec<ConnectionKey>,
+    /// The list with which it said who it is.
+    shown: Option<SignedDeviceList>,
     /// This device said who it is.
     introduced: bool,
     pub(crate) route: Option<Route>,
@@ -104,6 +106,8 @@ pub struct Core {
     boxes: HashMap<[u8; 32], Vec<Vec<u8>>>,
     /// Another history of this device exists.
     old_copy: bool,
+    /// The words removed this device.
+    removed: bool,
     own_attics: Vec<ConnectionKey>,
     pub(crate) peers: HashMap<DeviceId, PeerState>,
     pub(crate) problem: Option<String>,
@@ -170,6 +174,7 @@ impl Core {
             helper: None,
             boxes: HashMap::new(),
             old_copy: read(rows::OLD_COPY).is_some(),
+            removed: false,
             own_attics: read(rows::OWN_ATTICS).and_then(|v| rows::decode(&v)).unwrap_or_default(),
             peers: HashMap::new(),
             problem: None,
@@ -321,6 +326,7 @@ impl Core {
                 }
                 self.save_me();
             }
+            Command::RemoveDevices { devices, words } => self.remove_devices(&devices, &words),
             Command::Invite => self.invite(),
             Command::CancelInvite(InviteId(id)) => self.cancel_invite(id),
             Command::OpenLink(link) => self.open_link(&link),
@@ -677,6 +683,7 @@ impl Core {
     }
 
     fn write_sealed(&mut self, id: RoomId, plain: &[u8]) {
+        self.renew_key(id);
         let body = self.rooms.get(&id).and_then(|r| r.seal(self.device.device(), plain, random()));
         match body {
             Some(body) => self.write(id, body),
@@ -716,6 +723,10 @@ impl Core {
             self.out.puts.push((rows::entry(id, index), rows::encode(entry.signed())));
         }
         self.dirty.insert(id);
+        if accepted.iter().any(|entry| entry.header().body.kind == Body::CONTROL) {
+            // Before anything of this goes to them.
+            self.shut_out();
+        }
         self.pass_on(id);
         true
     }
@@ -817,11 +828,106 @@ impl Core {
     fn learn_list(&mut self, other: &SignedDeviceList) {
         let Some(me) = &mut self.me else { return };
         let list = me.list.join(other);
+        if list.open().is_some_and(|list| list.removed.contains(&self.device.device())) {
+            self.removed = true;
+            return;
+        }
         // A list without this device would shut it out.
         if list != me.list && list.open().is_some_and(|list| list.contains(self.device.device())) {
             me.list = list;
             self.save_me();
+            self.shut_out();
         }
+    }
+
+    /// The person removed this device with the words, on another one. Nothing may stay here.
+    pub fn is_removed(&self) -> bool {
+        self.removed
+    }
+
+    /// For the start after that.
+    pub fn say_removed(&mut self) {
+        self.problem = Some(
+            "You removed this device, so loft erased everything here. You can add it again.".into(),
+        );
+    }
+
+    fn remove_devices(&mut self, devices: &[[u8; 32]], words: &str) {
+        let gone: Vec<_> = devices.iter().copied().map(DeviceId).collect();
+        let Some(me) = &mut self.me else { return };
+        if gone.is_empty() || gone.contains(&self.device.device()) {
+            return;
+        }
+        let words = Words::parse(words).filter(|w| w.approval_key().person() == me.person);
+        let Some(words) = words else {
+            self.problem = Some(
+                "These are not your 24 words. Please check the spelling and the order.".into(),
+            );
+            return;
+        };
+        let Some(list) = me.list.without(&gone, &words.approval_key()) else { return };
+        me.list = list;
+        self.problem = None;
+        self.save_me();
+        self.shut_out();
+        // The rooms must know it before they get new keys.
+        self.upkeep();
+        for id in self.rooms.keys().copied().collect::<Vec<_>>() {
+            self.renew_key(id);
+        }
+        // For a device that has only the words.
+        for attic in self.connected_attics() {
+            self.greet(attic);
+        }
+    }
+
+    /// Removed devices know the key of this room until there is a new one.
+    fn renew_key(&mut self, id: RoomId) {
+        let Some(room) = self.rooms.get(&id).filter(|room| room.needs_new_key()) else { return };
+        let key = RoomKey::new(random());
+        if let Some(body) = room.key_body(&key, self.device.device(), &room.members.seal_keys()) {
+            self.write(id, body);
+        }
+    }
+
+    /// After news about devices: those that are gone become strangers.
+    fn shut_out(&mut self) {
+        for device in self.peers.keys().copied().collect::<Vec<_>>() {
+            self.refuse_if_gone(device);
+        }
+        let before = self.hints.len();
+        let gone: Vec<_> = self.hints.keys().copied().filter(|d| self.is_gone(*d)).collect();
+        for device in gone {
+            self.hints.remove(&device);
+        }
+        if self.hints.len() != before {
+            self.out.puts.push((rows::HINTS.into(), rows::encode(&self.hints)));
+        }
+    }
+
+    fn is_gone(&self, device: DeviceId) -> bool {
+        let mine = self.me.as_ref().and_then(|me| me.list.open());
+        mine.is_some_and(|list| list.removed.contains(&device))
+            || self.rooms.values().any(|room| room.members.is_gone(device))
+    }
+
+    /// A removed device can still show the list from before. It is told why nobody answers.
+    fn refuse_if_gone(&mut self, device: DeviceId) -> bool {
+        let Some(peer) = self.peers.get(&device) else { return false };
+        let (Some(person), Some(shown)) = (peer.person, &peer.shown) else { return false };
+        let mine = self.me.as_ref().filter(|me| me.person == person).map(|me| &me.list);
+        let in_rooms = self.rooms.values().filter_map(|room| Some(room.members.list(person)?.1));
+        let newer = mine.into_iter().chain(in_rooms).find(|list| list.shuts_out(device, shown));
+        let Some(devices) = newer.and_then(SignedDeviceList::root) else { return false };
+        self.end_calls_with(device);
+        self.files_disconnected(device);
+        if let Some(peer) = self.peers.get_mut(&device) {
+            peer.person = None;
+            peer.shown = None;
+            peer.has.clear();
+        }
+        self.send(device, Wire::Removed { devices });
+        true
     }
 
     fn apply_own(&mut self) {
@@ -893,6 +999,7 @@ impl Core {
         let state = PeerState {
             key: peer.connection_key,
             person: None,
+            shown: None,
             sent: HashMap::new(),
             has: HashMap::new(),
             mail: HashMap::new(),
@@ -1152,6 +1259,7 @@ impl Core {
             }
             Wire::MailboxRead { address, from: start } => self.show_mailbox(from, address, start),
             Wire::AddDevice(step) => self.add_message(from, &step),
+            Wire::Removed { devices } => self.learn_list(&devices),
             Wire::Call { call, signal } => return self.called(from, call, signal),
             message @ (Wire::FileOffer { .. }
             | Wire::FileHave { .. }
@@ -1174,10 +1282,14 @@ impl Core {
         // turn out to belong together, while they are connected.
         if let Some(peer) = self.peers.get_mut(&from) {
             peer.person = Some(list.person);
+            peer.shown = Some(signed.clone());
         }
         let Some(me) = &self.me else { return };
         if list.person == me.person {
             self.learn_list(signed);
+        }
+        if self.refuse_if_gone(from) {
+            return;
         }
         self.dirty
             .extend(self.rooms.values().filter(|r| r.with == Some(list.person)).map(Room::id));
@@ -1245,6 +1357,7 @@ impl Core {
             let known = near && self.hints.len() < MAX_HINTS
                 || self.rooms.values().any(|r| r.members.person_of(peer.device).is_some());
             if known
+                && !self.is_gone(peer.device)
                 && self.hints.insert(peer.device, peer.connection_key) != Some(peer.connection_key)
             {
                 changed = true;
@@ -1547,12 +1660,12 @@ impl Core {
             (std::cmp::Reverse(c.messages.last().map_or(u64::MAX, |m| m.at_ms)), c.id.0)
         });
         let mine = self.device.device();
-        let devices = self
-            .me
-            .as_ref()
-            .and_then(|me| me.list.open())
-            .map(|list| list.devices)
-            .unwrap_or_default();
+        let list = self.me.as_ref().map(|me| &me.list);
+        let devices = list.and_then(|list| list.open()).map(|l| l.devices).unwrap_or_default();
+        let added = |device: DeviceId| {
+            let added = list.map(|list| list.added_through(device)).unwrap_or_default();
+            added.into_iter().map(|device| device.0).collect()
+        };
         Snapshot {
             stage,
             my_name: self.name.clone(),
@@ -1564,7 +1677,12 @@ impl Core {
                 .collect(),
             devices: devices
                 .into_iter()
-                .map(|d| Device { id: d.device.0, label: d.label, this_one: d.device == mine })
+                .map(|d| Device {
+                    id: d.device.0,
+                    added: added(d.device),
+                    label: d.label,
+                    this_one: d.device == mine,
+                })
                 .collect(),
             attic: if self.attics.known.is_empty() {
                 Attic::None

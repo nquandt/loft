@@ -376,6 +376,22 @@ impl TextBox {
     }
 
     /// Reads the clipboard. A browser asks the person first.
+    /// Puts the text of the clipboard in the place of what is here. Without any, all stays.
+    pub fn paste_over(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let read = cx.read_clipboard_async(ClipboardKind::Standard);
+        cx.spawn_in(window, async move |this, cx| {
+            let text = read.await.ok().flatten().and_then(|item| item.text());
+            if let Some(text) = text.filter(|text| !text.trim().is_empty()) {
+                this.update_in(cx, |this, window, cx| {
+                    this.set_text("", window, cx);
+                    this.insert(&text, window, cx);
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
     pub fn paste(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let read = cx.read_clipboard_async(ClipboardKind::Standard);
         cx.spawn_in(window, async move |this, cx| match read.await {

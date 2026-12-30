@@ -52,9 +52,10 @@ pub async fn run<F>(
 where
     F: Future<Output = Result<Store, StoreError>>,
 {
+    let mut removed = false;
     let result = loop {
-        match work(&open, config.clone(), relays.clone(), &mut worker).await {
-            Ok(End::StartOver) => {}
+        match work(&open, config.clone(), relays.clone(), &mut worker, removed).await {
+            Ok(End::StartOver { removed: now }) => removed = now,
             Ok(End::Closed) => break Ok(()),
             Err(failure) => break Err(failure),
         }
@@ -71,7 +72,10 @@ where
 enum End {
     Closed,
     /// The store is empty now, and there are new keys to make.
-    StartOver,
+    /// `removed`: because the person removed this device on another one.
+    StartOver {
+        removed: bool,
+    },
 }
 
 async fn work<F>(
@@ -79,6 +83,7 @@ async fn work<F>(
     config: Config,
     relays: Relays,
     worker: &mut Worker,
+    was_removed: bool,
 ) -> Result<End, Failure>
 where
     F: Future<Output = Result<Store, StoreError>>,
@@ -86,6 +91,9 @@ where
     let mut store = open(Part::Log).await.map_err(|e| explain(&e))?;
     let rows = store.load(b"").await.map_err(|e| explain(&e))?;
     let mut core = Core::load(rows, config, now_ms());
+    if was_removed {
+        core.say_removed();
+    }
     let mut files = Files { store: None, sources: Vec::new() };
     if let Ok(found) = open(Part::Files).await
         && let Ok(keys) = found.keys(b"").await
@@ -101,6 +109,10 @@ where
     };
     let mut wanted = core.wanted();
     settle(open, &mut store, &mut files, &mut core, None, worker).await?;
+    if core.is_removed() {
+        clear(open, &mut store, &mut files).await?;
+        return Ok(End::StartOver { removed: true });
+    }
     let mut hub =
         Hub::start(net).await.map_err(|e| Failure(format!("loft cannot use the network. {e}")))?;
     hub.keep_connected(wanted.iter().copied().map(Into::into));
@@ -121,11 +133,9 @@ where
                     return Ok(End::Closed);
                 };
                 if matches!(command, Command::StartOver) {
-                    files.clear().await;
-                    let keys = store.keys(b"").await.map_err(|e| explain(&e))?;
-                    save(open, &mut store, &[], &keys).await?;
+                    clear(open, &mut store, &mut files).await?;
                     hub.close().await;
-                    return Ok(End::StartOver);
+                    return Ok(End::StartOver { removed: false });
                 }
                 if matches!(command, Command::Wake) {
                     hub.net().wake();
@@ -174,6 +184,11 @@ where
             }
         }
         settle(open, &mut store, &mut files, &mut core, Some(&hub), worker).await?;
+        if core.is_removed() {
+            clear(open, &mut store, &mut files).await?;
+            hub.close().await;
+            return Ok(End::StartOver { removed: true });
+        }
         hub.allow_direct(core.may_be_direct());
         let now_wanted = core.wanted();
         if now_wanted != wanted {
@@ -279,6 +294,20 @@ impl Files {
         }
         let _ = store.commit(batch).await;
     }
+}
+
+/// Removes everything that loft has on this device.
+async fn clear<F>(
+    open: &impl Fn(Part) -> F,
+    store: &mut Store,
+    files: &mut Files,
+) -> Result<(), Failure>
+where
+    F: Future<Output = Result<Store, StoreError>>,
+{
+    files.clear().await;
+    let keys = store.keys(b"").await.map_err(|e| explain(&e))?;
+    save(open, store, &[], &keys).await
 }
 
 /// Stores, then sends, then shows.

@@ -48,11 +48,24 @@ impl Loft {
             )
         };
         let devices = snapshot.devices.iter().map(|device| {
-            row(
+            let shown = row(
                 Some(if is_phone(&device.label) { "phone" } else { "laptop" }),
                 device.label.clone().into(),
                 device.this_one.then_some("This device"),
-            )
+            );
+            let id = device.id;
+            shown.when(!device.this_one, |d| {
+                d.child(parts::button(
+                    "Remove",
+                    Kind::Quiet,
+                    true,
+                    theme,
+                    cx,
+                    cx.listener(move |this, _, window, cx| {
+                        this.go(Place::Device(id), window, cx);
+                    }),
+                ))
+            })
         });
         let content = div()
             .gap(px(24.))
@@ -197,6 +210,6 @@ impl Loft {
     }
 }
 
-fn is_phone(label: &str) -> bool {
+pub(crate) fn is_phone(label: &str) -> bool {
     ["iPhone", "Android", "iPad"].iter().any(|phone| label.contains(phone))
 }

@@ -2,6 +2,7 @@
 
 pub mod adding;
 pub(crate) mod call;
+pub(crate) mod device;
 mod home;
 mod invite;
 mod settings;

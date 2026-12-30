@@ -7,7 +7,7 @@ use loft_client::{AddState, Command};
 
 use crate::{
     Host,
-    app::Loft,
+    app::{Loft, Place},
     parts::{self, Kind},
     text_box::{BoxEvent, TextBox, Typing},
     theme::Theme,
@@ -28,7 +28,7 @@ pub(crate) enum Way {
 /// What the person has typed and chosen so far.
 pub struct Start {
     name: Entity<TextBox>,
-    words: Entity<TextBox>,
+    pub(crate) words: Entity<TextBox>,
     attic: Entity<TextBox>,
     pub(crate) way: Way,
     in_browser: bool,
@@ -52,7 +52,10 @@ impl Start {
         let mut submits = Vec::new();
         for (content, run) in [
             (&name, Loft::create as fn(&mut Loft, &mut Window, &mut Context<Loft>)),
-            (&words, Loft::add_this),
+            (&words, |this, window, cx| match this.place {
+                Place::Device(_) => this.remove_device(window, cx),
+                _ => this.add_this(window, cx),
+            }),
             (&attic, Loft::add_this),
             (&answers[0], |_, window, cx| window.focus_next(cx)),
             (&answers[1], Loft::check_words),
@@ -91,6 +94,11 @@ impl Start {
         let second = (first + 1 + sum / count % (count - 1)) % count;
         self.asked = [first.min(second), first.max(second)];
         self.checking = false;
+    }
+
+    pub(crate) fn typed_words(&self, cx: &App) -> String {
+        let words: Vec<_> = self.words.read(cx).text().split_whitespace().collect();
+        words.join(" ").to_lowercase()
     }
 
     /// Forgets the secrets that were typed.
@@ -132,15 +140,14 @@ impl Loft {
     }
 
     fn add_this(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        let words =
-            self.start.words.read(cx).text().split_whitespace().collect::<Vec<_>>().join(" ");
+        let words = self.start.typed_words(cx);
         if words.is_empty() || self.start.sent {
             return;
         }
         self.start.sent = true;
         let link = self.start.attic.read(cx).text().trim().to_string();
         self.handle.send(Command::AddThisDevice {
-            words: words.to_lowercase(),
+            words,
             attic_link: (!link.is_empty()).then_some(link),
             device_label: cx.global::<Host>().device_label.clone(),
         });
@@ -200,6 +207,7 @@ impl Loft {
                         cx,
                     ))
                     .child(parts::field(&start.words, 10., theme).min_h(px(120.)).items_start())
+                    .child(self.paste_words("Paste the words", theme, cx))
                     .child(self.with_paste(&start.attic, theme, cx))
                     .child(parts::small(
                         "Your messages are in your attic. Its link says where that is: the one you used first, or the one that loft-attic shows when it starts.",
@@ -506,6 +514,19 @@ impl Loft {
         )
     }
 
+    /// An iPhone shows no paste menu on a canvas, and nobody types 24 words from a password app.
+    pub(crate) fn paste_words(
+        &self,
+        label: &'static str,
+        theme: Theme,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let words = self.start.words.clone();
+        parts::button(label, Kind::Quiet, true, theme, cx, move |_, window, cx| {
+            words.update(cx, |b, cx| b.paste_over(window, cx));
+        })
+    }
+
     /// A box for a link with a Paste button: an iPhone shows no paste menu on a canvas.
     pub(crate) fn with_paste(
         &self,
@@ -526,10 +547,7 @@ impl Loft {
                     .min_w_0(),
             )
             .child(parts::button("Paste", Kind::Quiet, true, theme, cx, move |_, window, cx| {
-                target.update(cx, |b, cx| {
-                    b.set_text("", window, cx);
-                    b.paste(window, cx);
-                });
+                target.update(cx, |b, cx| b.paste_over(window, cx));
             }))
     }
 }

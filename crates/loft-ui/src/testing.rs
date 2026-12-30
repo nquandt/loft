@@ -48,6 +48,7 @@ pub const SCENES: &[&str] = &[
     "attic",
     "attic-on",
     "settings",
+    "remove-device",
     "add-device",
     "add-wait",
     "add-compare",
@@ -129,6 +130,7 @@ pub fn visit(loft: &mut Loft, scene: &str, window: &mut Window, cx: &mut Context
         "attic" | "attic-on" => Some(Place::Attic),
         "settings" => Some(Place::Settings),
         "add-device" => Some(Place::AddDevice),
+        "remove-device" => Some(Place::Device([2; 32])),
         "add-wait" | "add-compare" | "add-done" | "add-ended" => {
             // Without asking for a code, which would replace the state of the scene.
             loft.place = Place::AddDevice;
@@ -244,12 +246,27 @@ impl Fake {
     fn enter(&mut self, name: &str, with_friends: bool) {
         self.snapshot.stage = Stage::Ready;
         self.snapshot.my_name = name.into();
-        self.snapshot.devices =
-            vec![Device { id: [1; 32], label: "This device".into(), this_one: true }];
+        self.snapshot.devices = vec![Device {
+            id: [1; 32],
+            label: "This device".into(),
+            this_one: true,
+            added: vec![],
+        }];
         if !with_friends {
             return;
         }
-        self.snapshot.devices.push(Device { id: [2; 32], label: "iPhone".into(), this_one: false });
+        self.snapshot.devices.push(Device {
+            id: [2; 32],
+            label: "iPhone".into(),
+            this_one: false,
+            added: vec![[1; 32], [3; 32]],
+        });
+        self.snapshot.devices.push(Device {
+            id: [3; 32],
+            label: "iPad".into(),
+            this_one: false,
+            added: vec![],
+        });
         self.snapshot.attic = Attic::Connected;
         const HOUR: u64 = 60;
         const DAY: u64 = 24 * HOUR;
@@ -502,11 +519,19 @@ impl Fake {
             }
             Command::AnswerAdding(true) => {
                 self.snapshot.adding = AddState::Added;
-                let device = Device { id: [9; 32], label: "Mac".into(), this_one: false };
+                let device =
+                    Device { id: [9; 32], label: "Mac".into(), this_one: false, added: vec![] };
                 self.snapshot.devices.push(device);
             }
             Command::AnswerAdding(false) => {
                 self.snapshot.adding = AddState::Ended("You said no, so nothing was added.".into());
+            }
+            Command::RemoveDevices { devices, words } => {
+                if words.split_whitespace().count() == 24 {
+                    self.snapshot.devices.retain(|d| !devices.contains(&d.id));
+                } else {
+                    self.snapshot.problem = Some("These are not your 24 words.".into());
+                }
             }
             Command::StopAddCode => self.snapshot.adding = AddState::None,
             Command::AddThisDevice { words, .. } => {

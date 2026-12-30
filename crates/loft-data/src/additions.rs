@@ -118,6 +118,44 @@ impl SignedDeviceList {
         parts.add(&Addition { device, by: key.device(), sig }).then(|| parts.sign())?
     }
 
+    /// The next root, without `gone`. They may never return. All others stand in the new root
+    /// themselves, so none of them hangs on a removed device. `None` if `words` is not the key of
+    /// this person.
+    pub fn without(&self, gone: &[DeviceId], words: &SecretKey) -> Option<SignedDeviceList> {
+        let mut list = self.open()?;
+        list.number = list.number.checked_add(1)?;
+        list.devices.retain(|d| !gone.contains(&d.device));
+        list.removed.extend(gone);
+        list.removed.sort();
+        list.removed.dedup();
+        list.sign(words)
+    }
+
+    /// Is `device`, which shows the list `shown`, no device of this person any more? The words can
+    /// have signed two lists with one number, on two devices at the same moment. That alone removes
+    /// nobody.
+    pub fn shuts_out(&self, device: DeviceId, shown: &SignedDeviceList) -> bool {
+        let (Some(all), Some(theirs)) = (self.join(shown).open(), shown.open()) else {
+            return true;
+        };
+        !all.contains(device)
+            && (all.person != theirs.person
+                || all.number > theirs.number
+                || all.removed.contains(&device))
+    }
+
+    /// The devices that would not be here without `device`: those that it added, and those that
+    /// they added.
+    pub fn added_through(&self, device: DeviceId) -> Vec<DeviceId> {
+        let mut found = vec![device];
+        for addition in self.parts().map(|parts| parts.additions).unwrap_or_default() {
+            if found.contains(&addition.by) {
+                found.push(addition.device.device);
+            }
+        }
+        found.split_off(1)
+    }
+
     /// What two lists of one person say together: the newer root, and all additions that count
     /// under it. It is this list itself if the other one says nothing new. So two devices that
     /// were added at the same moment, each by a list without the other, both stay.

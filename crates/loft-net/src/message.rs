@@ -77,6 +77,10 @@ pub enum Message {
     },
     /// One step of adding a device, as `loft_people::AddMessage` writes it.
     AddDevice(Vec<u8>),
+    /// The receiver is no device of its person any more. This newer list proves it.
+    Removed {
+        devices: SignedDeviceList,
+    },
     /// Files of the sender's person that the receiver may not have, with their sizes. The answer
     /// is `FileHave` for those that it has, and `FileWant` for those that it wants.
     FileOffer {
@@ -180,6 +184,7 @@ mod kind {
     pub const CALL_END: u16 = 35;
     // 40 to 49 are for `direct::Signal`.
     pub const ADD_DEVICE: u16 = 60;
+    pub const REMOVED: u16 = 61;
     pub const FILE_OFFER: u16 = 50;
     pub const FILE_HAVE: u16 = 51;
     pub const FILE_WANT: u16 = 52;
@@ -242,6 +247,7 @@ impl Message {
             Self::SharePeers { peers } => fields(kind::SHARE_PEERS, peers),
             Self::ShareAttics { attics } => fields(kind::SHARE_ATTICS, attics),
             Self::AddDevice(step) => fields(kind::ADD_DEVICE, step),
+            Self::Removed { devices } => fields(kind::REMOVED, devices),
             Self::FileOffer { room, files } => fields(kind::FILE_OFFER, &(room, files)),
             Self::FileHave { room, files } => fields(kind::FILE_HAVE, &(room, files)),
             Self::FileWant { room, file, chunk } => fields(kind::FILE_WANT, &(room, file, chunk)),
@@ -309,6 +315,7 @@ impl Message {
             kind::SHARE_PEERS => Self::SharePeers { peers: fields(rest)? },
             kind::SHARE_ATTICS => Self::ShareAttics { attics: fields(rest)? },
             kind::ADD_DEVICE => Self::AddDevice(fields(rest)?),
+            kind::REMOVED => Self::Removed { devices: fields(rest)? },
             kind::CALL_RING => Self::Call { call: fields(rest)?, signal: CallSignal::Ring },
             kind::CALL_OFFER => call(rest, CallSignal::Offer)?,
             kind::CALL_ANSWER => call(rest, CallSignal::Answer)?,
