@@ -107,6 +107,7 @@ impl Finder {
         cx.notify();
     }
 
+    #[cfg(feature = "testing")]
     pub fn write(&self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.query.update(cx, |query, cx| query.set_text(text, window, cx));
     }

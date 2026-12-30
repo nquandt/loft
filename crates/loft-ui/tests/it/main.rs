@@ -731,6 +731,25 @@ fn a_jump_shows_the_message_wherever_it_is(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_jump_into_a_conversation_that_just_opened_shows_what_came_before(cx: &mut TestAppContext) {
+    let mut sam = Person::new("found", PHONE, cx);
+    for line in [150, 60] {
+        sam.tap("Back");
+        sam.tap("Search everything");
+        sam.write(&format!("line-{line}."));
+        sam.tap("found 0");
+        let list = sam.find("messages").unwrap();
+        let message = sam.find(&format!("message {line}")).unwrap();
+        assert!(message.top() > list.top() + list.size.height * 0.2, "line {line}");
+        assert!(message.top() < list.top() + list.size.height * 0.4, "line {line}");
+        // Back to the results, and out of them.
+        sam.tap("Back");
+        sam.tap("Close search");
+        sam.tap("row Kim");
+    }
+}
+
+#[gpui::test]
 fn searches_all_conversations_and_comes_back_to_the_list(cx: &mut TestAppContext) {
     let mut sam = Person::new("home", PHONE, cx);
     sam.tap("Search everything");

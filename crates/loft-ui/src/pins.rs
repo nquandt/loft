@@ -16,6 +16,8 @@ use crate::{
 
 /// A message that was looked for is marked for this long.
 const MARKED: Duration = Duration::from_millis(2200);
+/// Frames to wait for the layout of a conversation that just opened.
+const PATIENCE: u8 = 10;
 
 impl ConversationView {
     /// Goes to a message and marks it for a moment. If it is on the screen, nothing moves.
@@ -28,7 +30,7 @@ impl ConversationView {
         });
         if !seen {
             self.list.scroll_to(ListOffset { item_ix: ix, offset_in_item: px(0.) });
-            self.lowering = Some(ix);
+            self.lowering = Some((ix, PATIENCE));
         }
         let end = cx.spawn(async move |this, cx| {
             cx.background_executor().timer(MARKED).await;
@@ -45,7 +47,7 @@ impl ConversationView {
     /// The list can only put a message at its upper edge, and knows the heights of the messages
     /// above it one frame later. Then this one moves down, so that they show too.
     pub(crate) fn lower_soon(&mut self, window: &Window, cx: &mut Context<Self>) {
-        let Some(ix) = self.lowering.take() else { return };
+        let Some((ix, frames)) = self.lowering.take() else { return };
         let this = cx.weak_entity();
         window.on_next_frame(move |_, cx| {
             this.update(cx, |this, cx| {
@@ -53,8 +55,8 @@ impl ConversationView {
                 let goal = view.top() + view.size.height * 0.3;
                 let Some(item) = this.list.bounds_for_item(ix).filter(|_| !view.is_empty()) else {
                     // A conversation that just opened is not laid out yet.
-                    if ix < this.conversation.messages.len() {
-                        this.lowering = this.lowering.or(Some(ix));
+                    if frames > 0 {
+                        this.lowering = this.lowering.or(Some((ix, frames - 1)));
                         cx.notify();
                     }
                     return;

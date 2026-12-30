@@ -80,7 +80,7 @@ pub struct ConversationView {
     fresh: Option<Task<()>>,
     pub(crate) list: ListState,
     /// A message that must move down from the upper edge of the list.
-    pub(crate) lowering: Option<usize>,
+    pub(crate) lowering: Option<(usize, u8)>,
     /// The message that someone looked for, for a moment.
     pub(crate) marked: Option<(MessageId, Task<()>)>,
     composer: Entity<TextBox>,
