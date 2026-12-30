@@ -32,7 +32,7 @@ const HEADERS = {
   'referrer-policy': 'no-referrer',
   'x-robots-tag': 'noindex',
   'content-security-policy': "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; "
-    + "img-src 'self' data: blob:; font-src 'self' data: blob:; manifest-src 'self' data:; "
+    + "img-src 'self' data: blob:; media-src blob:; font-src 'self' data: blob:; manifest-src 'self' data:; "
     // The network has relays at many addresses. Without ORIGIN it is a test on this computer.
     + `connect-src 'self' https: wss:${process.env.ORIGIN ? '' : ' http://127.0.0.1:* ws://127.0.0.1:*'}; `
     + "worker-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
@@ -131,7 +131,7 @@ async function build() {
   const [glue, code, worker] = [seal('loft.js'), seal('loft_bg.wasm'), seal('worker_bg.wasm')];
   change('host.js', [["'./loft.js'", `'./${glue}'`], ["'loft_bg.wasm'", `'${code}'`]]);
   // The day is for people, the rest names the content. Any change makes a new version.
-  const parts = ['host.js', 'update.js', 'call.js', 'relay-audio.js', 'worklet.js', 'index.html', 'sw.js', 'manifest.webmanifest', 'icon-180.png', 'icon-192.png'];
+  const parts = ['host.js', 'update.js', 'call.js', 'files.js', 'relay-audio.js', 'worklet.js', 'index.html', 'sw.js', 'manifest.webmanifest', 'icon-180.png', 'icon-192.png'];
   const version = `${new Date().toISOString().slice(0, 10)}-${hash([glue, code, worker, process.env.ORIGIN, ...parts.map((name) => hash(readFileSync(join(fresh, name))))].join()).slice(0, 6)}`;
   const update = seal('update.js');
   const worklet = seal('worklet.js');
@@ -139,7 +139,8 @@ async function build() {
   const relayAudio = seal('relay-audio.js');
   change('call.js', [["'./relay-audio.js'", `'./${relayAudio}'`]]);
   const call = seal('call.js');
-  change('host.js', [["'./call.js'", `'./${call}'`], ["'./update.js'", `'./${update}'`], ['__VERSION__', version]]);
+  const files = seal('files.js');
+  change('host.js', [["'./call.js'", `'./${call}'`], ["'./files.js'", `'./${files}'`], ["'./update.js'", `'./${update}'`], ['__VERSION__', version]]);
   write('version.json', JSON.stringify({ version }));
   const host = seal('host.js');
   change('index.html', [['src="host.js"', `src="${host}"`]]);
@@ -150,14 +151,14 @@ async function build() {
     for (const icon of manifest.icons) icon.src = absolute(icon.src);
     change('index.html', [['href="manifest.webmanifest"', `href="data:application/manifest+json,${encodeURIComponent(JSON.stringify(manifest))}"`]]);
   }
-  const files = [glue, code, host, update, call, relayAudio, worklet, worker, 'icon-180.png', 'icon-192.png'].map((name) => `/${name}`);
-  change('sw.js', [["['__FILES__']", JSON.stringify(files)], ["'__WORKER__'", `'/${worker}'`], ["'__WORKER__'", `'/${worker}'`]]);
+  const kept = [glue, code, host, update, call, files, relayAudio, worklet, worker, 'icon-180.png', 'icon-192.png'].map((name) => `/${name}`);
+  change('sw.js', [["['__FILES__']", JSON.stringify(kept)], ["'__WORKER__'", `'/${worker}'`], ["'__WORKER__'", `'/${worker}'`]]);
   write('sw.js', `${read('sw.js')}\n${read('worker.js')}`);
   rmSync(join(fresh, 'worker.js'));
   change('sw.js', [['__VERSION__', version]]);
   // For hosts of static files that read this file, such as Cloudflare Pages.
   write('_headers', ['/*', ...Object.entries(HEADERS).map(([name, value]) => `  ${name}: ${value}`),
-    ...[glue, code, host, update, call, relayAudio, worklet, worker, 'sw.js', 'version.json'].flatMap((name) => [`/${name}`, `  cache-control: ${cacheFor(name)}`]), ''].join('\n'));
+    ...[glue, code, host, update, call, files, relayAudio, worklet, worker, 'sw.js', 'version.json'].flatMap((name) => [`/${name}`, `  cache-control: ${cacheFor(name)}`]), ''].join('\n'));
 
   for (const name of readdirSync(fresh).filter((n) => /\.(wasm|js|html)$/.test(n))) {
     const data = readFileSync(join(fresh, name));

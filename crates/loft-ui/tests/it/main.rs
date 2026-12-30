@@ -481,6 +481,8 @@ fn a_photo_opens_on_the_whole_screen(cx: &mut TestAppContext) {
         sam.sees_no("viewer");
         sam.tap("file 11");
         assert_eq!(sam.find("viewer").unwrap().size.width, px(size.0));
+        let photo = sam.find("photo").unwrap();
+        assert!(photo.size.width == px(size.0) && photo.bottom() <= px(size.1 - 40.));
         let save = if size == PHONE { "Share or save" } else { "Save" };
         system.slow.set(true);
         sam.tap(save);

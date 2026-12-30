@@ -260,7 +260,10 @@ impl ConversationView {
     fn mouse_down(&mut self, event: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         self.menu = None;
         self.selection = None;
-        if let Some(((ix, at), _)) = self.place(event.position)
+        // Two quick taps on a photo must not select a word beside it.
+        let on_file = self.boxes.borrow().iter().any(|(_, b)| b.contains(&event.position));
+        if !on_file
+            && let Some(((ix, at), _)) = self.place(event.position)
             && let Some(body) = self.body(ix)
         {
             let range = match event.click_count {

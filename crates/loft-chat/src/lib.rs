@@ -155,9 +155,13 @@ impl Conversation {
         self.messages.values()
     }
 
-    /// The files that came and went since the last call.
+    /// The files that came since the last call, and then those that went. Someone can send the
+    /// file of another message again and delete that: whoever reads this in order knows the first
+    /// message by then, and keeps its file.
     pub fn take_file_changes(&mut self) -> Vec<FileChange> {
-        std::mem::take(&mut self.changes)
+        let mut changes = std::mem::take(&mut self.changes);
+        changes.sort_by_key(|change| matches!(change, FileChange::Removed { .. }));
+        changes
     }
 
     pub fn name(&self, person: PersonId) -> Option<&str> {
@@ -258,6 +262,18 @@ mod tests {
         c.add(at(1, 3), KIM, 0, delete(1));
         c.add(at(0, 1), KIM, 7, added);
         assert_eq!((shown(&c), c.take_file_changes()), (vec![Content::Deleted], vec![removed]));
+
+        // Kim deletes a copy of Sam's file before Sam's message is here.
+        let mut other = Conversation::default();
+        other.add(at(2, 3), KIM, 0, delete(1));
+        other.add(at(1, 1), KIM, 7, Opened::Payload(Payload::File(info.clone())));
+        other.add(at(0, 9), SAM, 7, Opened::Payload(Payload::File(info.clone())));
+        let order: Vec<_> = other
+            .take_file_changes()
+            .iter()
+            .map(|c| matches!(c, FileChange::Added { .. }))
+            .collect();
+        assert_eq!(order, [true, false]);
 
         let bad = FileInfo { size: u64::MAX, ..info };
         c.add(at(2, 5), KIM, 7, Opened::Payload(Payload::File(bad)));

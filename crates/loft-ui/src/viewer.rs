@@ -177,8 +177,10 @@ impl Render for Viewer {
                     )
                     .child(save),
             )
-            .child(div().flex_1().min_h_0().w_full().children(picture.map(|picture| {
+            .child(div().relative().flex_1().min_h_0().w_full().children(picture.map(|picture| {
+                // Out of the layout, which would make room for the whole picture.
                 img(picture)
+                    .absolute()
                     .size_full()
                     .object_fit(ObjectFit::Contain)
                     .debug_selector(|| "photo".into())
