@@ -5,13 +5,14 @@ use std::{cell::RefCell, rc::Rc, sync::Arc, time::Duration};
 
 use gpui::{App, Context, Window};
 use loft_client::{
-    Attic, Command, Content, Conversation, ConversationId, Delivery, Device, Handle, Invite,
-    InviteId, InviteState, Message, MessageId, Route, Snapshot, Stage, channel,
+    AddState, Attic, Command, Content, Conversation, ConversationId, Delivery, Device, Handle,
+    Invite, InviteId, InviteState, Message, MessageId, Route, Snapshot, Stage, channel,
 };
 
 use crate::{
     Call, CallPhase,
     app::{Contact, Loft, Place},
+    views::start::Way,
 };
 
 /// Names for `--demo=` and `?demo=`. Any other name starts at the welcome screen.
@@ -19,6 +20,9 @@ pub const SCENES: &[&str] = &[
     "loading",
     "welcome",
     "add-this",
+    "add-words",
+    "add-same",
+    "add-other",
     "words",
     "check",
     "empty",
@@ -38,6 +42,10 @@ pub const SCENES: &[&str] = &[
     "attic-on",
     "settings",
     "add-device",
+    "add-wait",
+    "add-compare",
+    "add-done",
+    "add-ended",
     "offline",
     "problem",
     "elsewhere",
@@ -87,8 +95,9 @@ pub fn visit(loft: &mut Loft, scene: &str, window: &mut Window, cx: &mut Context
     let first_conversation = loft.snapshot.conversations.first().map(|c| c.id);
     let first_invite = loft.snapshot.invites.first().map(|i| i.id);
     let place = match scene {
-        "add-this" => return loft.start.jump(true, false),
-        "check" => return loft.start.jump(false, true),
+        "add-this" | "add-same" | "add-other" => return loft.start.jump(Way::Code, false),
+        "add-words" => return loft.start.jump(Way::Words, false),
+        "check" => return loft.start.jump(Way::New, true),
         "talk" | "states" => first_conversation.map(Place::Conversation),
         "ringing" | "calling" => {
             let calls = scene == "ringing";
@@ -113,6 +122,11 @@ pub fn visit(loft: &mut Loft, scene: &str, window: &mut Window, cx: &mut Context
         "attic" | "attic-on" => Some(Place::Attic),
         "settings" => Some(Place::Settings),
         "add-device" => Some(Place::AddDevice),
+        "add-wait" | "add-compare" | "add-done" | "add-ended" => {
+            // Without asking for a code, which would replace the state of the scene.
+            loft.place = Place::AddDevice;
+            return cx.notify();
+        }
         _ => None,
     };
     if let Some(place) = place {
@@ -143,7 +157,11 @@ impl Fake {
             }
             "words" | "check" => fake.snapshot.stage = words(),
             "empty" | "before" | "attic" => fake.enter("Sam", false),
-            _ if !SCENES.contains(&scene) || matches!(scene, "welcome" | "add-this") => {}
+            _ if !SCENES.contains(&scene)
+                || matches!(
+                    scene,
+                    "welcome" | "add-this" | "add-words" | "add-same" | "add-other"
+                ) => {}
             _ => fake.enter("Sam", true),
         }
         let invite = match scene {
@@ -178,7 +196,35 @@ impl Fake {
             }
             _ => {}
         }
+        let compare = |new_device: Option<&str>, sure| AddState::Compare {
+            words: three(),
+            new_device: new_device.map(String::from),
+            sure,
+        };
+        fake.snapshot.adding = match scene {
+            "add-this" => AddState::Code(code(true)),
+            "add-other" => compare(None, false),
+            "add-same" => compare(None, true),
+            "add-wait" => AddState::Waiting,
+            "add-compare" => compare(Some("Mac, in a browser"), false),
+            "add-done" => AddState::Added,
+            "add-ended" => AddState::Ended(
+                "loft could not reach your other device. Keep loft open there, then try again."
+                    .into(),
+            ),
+            _ => AddState::None,
+        };
         fake
+    }
+
+    /// This device has no person yet.
+    fn is_new(&self) -> bool {
+        self.snapshot.stage == Stage::Welcome
+    }
+
+    fn compare(&mut self, sure: bool) {
+        let new_device = (!self.is_new()).then(|| "Mac, in a browser".into());
+        self.snapshot.adding = AddState::Compare { words: three(), new_device, sure };
     }
 
     fn id(&mut self) -> [u8; 32] {
@@ -376,6 +422,34 @@ impl Fake {
                 let name = self.snapshot.my_name.clone();
                 self.enter(&name, false);
             }
+            Command::ShowAddCode { .. } => {
+                self.snapshot.adding = AddState::Code(code(self.is_new()));
+            }
+            Command::UseAddLink { link, sure, .. } => {
+                if link.contains("#n=") == self.is_new() {
+                    self.snapshot.adding = AddState::Ended("Scan it with the other device.".into());
+                    return Vec::new();
+                }
+                self.snapshot.adding = AddState::Waiting;
+                return vec![(500, Box::new(move |f| f.compare(sure)))];
+            }
+            Command::AnswerAdding(true) if self.is_new() => {
+                self.compare(true);
+                let join = |f: &mut Fake| {
+                    f.enter("Sam", true);
+                    f.snapshot.adding = AddState::None;
+                };
+                return vec![(1000, Box::new(join))];
+            }
+            Command::AnswerAdding(true) => {
+                self.snapshot.adding = AddState::Added;
+                let device = Device { id: [9; 32], label: "Mac".into(), this_one: false };
+                self.snapshot.devices.push(device);
+            }
+            Command::AnswerAdding(false) => {
+                self.snapshot.adding = AddState::Ended("You said no, so nothing was added.".into());
+            }
+            Command::StopAddCode => self.snapshot.adding = AddState::None,
             Command::AddThisDevice { words, .. } => {
                 if words.split_whitespace().count() == 24 {
                     self.snapshot.problem = None;
@@ -474,6 +548,10 @@ impl Fake {
 fn link() -> String {
     "https://loft.femur.dev/#i=AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSYnKCkqKywtLi8w"
         .into()
+}
+
+fn code(new: bool) -> String {
+    format!("https://loft.femur.dev/#{}={}", if new { 'n' } else { 'o' }, "Kz9x".repeat(21) + "Qw")
 }
 
 fn three() -> [String; 3] {

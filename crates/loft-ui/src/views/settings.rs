@@ -192,45 +192,7 @@ impl Loft {
         theme: Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let (size, line) = parts::text_size(cx);
-        let step = |number: &'static str, text: &'static str| {
-            div()
-                .flex()
-                .gap(px(12.))
-                .text_size(size)
-                .line_height(line)
-                .child(div().w(px(10.)).flex_none().text_color(theme.low).child(number))
-                .child(div().flex_1().min_w_0().child(text))
-        };
-        let link = self.snapshot.device_link.clone();
-        let content = div()
-            .child(parts::title("Add another device", cx))
-            .child(
-                parts::card(theme)
-                    .child(step(
-                        "1",
-                        "On the other device, open loft.femur.dev or the loft program.",
-                    ))
-                    .child(step("2", "Choose: I already use loft on another device."))
-                    .child(step("3", "Type your 24 words, and paste the link below.")),
-            )
-            .child(parts::button(
-                self.copy_label("Copy the link", &link),
-                Kind::Main,
-                true,
-                theme,
-                cx,
-                cx.listener(move |this, _, _, cx| this.copy(link.clone(), cx)),
-            ))
-            .child(parts::small(
-                if self.snapshot.attic == Attic::Connected {
-                    "The link says where your devices are. Nobody can use it without your 24 words."
-                } else {
-                    "Keep loft open here until the other device is ready. The link says where your devices are. Nobody can use it without your 24 words."
-                },
-                theme.low,
-                cx,
-            ));
+        let content = self.adding_pages(theme, cx);
         self.page("Add a device", wide, theme, cx, content)
     }
 }

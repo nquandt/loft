@@ -1,7 +1,9 @@
 //! Before this device has a person: make one, or add the device to one; then save the words.
 
-use gpui::{AnyElement, Context, Entity, FontWeight, Subscription, Window, div, prelude::*, px};
-use loft_client::Command;
+use gpui::{
+    AnyElement, App, Context, Entity, FontWeight, Subscription, Window, div, prelude::*, px,
+};
+use loft_client::{AddState, Command};
 
 use crate::{
     Host,
@@ -9,15 +11,26 @@ use crate::{
     parts::{self, Kind},
     text_box::{BoxEvent, TextBox, Typing},
     theme::Theme,
+    views::adding::{is_add_link, is_from_new_device},
 };
+
+/// How this device gets a person.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Way {
+    /// Someone new.
+    New,
+    /// Another device of the person lets it in.
+    Code,
+    /// No other device is left.
+    Words,
+}
 
 /// What the person has typed and chosen so far.
 pub struct Start {
     name: Entity<TextBox>,
     words: Entity<TextBox>,
     attic: Entity<TextBox>,
-    /// This person already uses loft on another device.
-    adding: bool,
+    pub(crate) way: Way,
     in_browser: bool,
     sent: bool,
     /// The words are saved, so ask for these two (places from 0).
@@ -33,7 +46,7 @@ impl Start {
         let mut text_box = |typing, name| cx.new(|cx| TextBox::new(typing, name, window, cx));
         let name = text_box(Typing::Name, "Your name");
         let words = text_box(Typing::Words, "Your 24 words");
-        let attic = text_box(Typing::Link, "Link from your other device");
+        let attic = text_box(Typing::Link, "Link of your attic");
         let answers =
             [text_box(Typing::Link, "Type the word"), text_box(Typing::Link, "Type the word")];
         let mut submits = Vec::new();
@@ -59,7 +72,7 @@ impl Start {
             name,
             words,
             attic,
-            adding: false,
+            way: Way::New,
             in_browser: false,
             sent: false,
             checking: false,
@@ -90,14 +103,14 @@ impl Start {
     }
 
     #[cfg(feature = "testing")]
-    pub fn jump(&mut self, adding: bool, checking: bool) {
-        self.adding = adding;
+    pub fn jump(&mut self, way: Way, checking: bool) {
+        self.way = way;
         self.checking = checking;
     }
 
     /// The words are on their way, and this device waits for an answer.
     pub fn is_adding(&self) -> bool {
-        self.adding && self.sent
+        self.way == Way::Words && self.sent
     }
 
     pub fn use_link(&mut self, link: &str, window: &mut Window, cx: &mut Context<Loft>) {
@@ -148,26 +161,48 @@ impl Loft {
 
     pub(crate) fn welcome(&self, theme: Theme, cx: &mut Context<Self>) -> AnyElement {
         let start = &self.start;
-        if cx.global::<Host>().home_screen_first && !start.in_browser {
+        if self.goes_to_home_screen(cx) {
             return self.home_screen(theme, cx);
+        }
+        // After a restart in the middle, the client goes on by itself.
+        let under_way =
+            matches!(self.snapshot.adding, AddState::Waiting | AddState::Compare { .. });
+        if start.way == Way::Code || under_way {
+            let code = matches!(self.snapshot.adding, AddState::Code(_) | AddState::Ended(_));
+            return self.alone(self.adding_pages(theme, cx).when(code, |d| {
+                d.child(
+                    div()
+                        .pt(px(8.))
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.))
+                        .child(self.switch(
+                            "I have no other device: use my 24 words",
+                            Way::Words,
+                            theme,
+                            cx,
+                        ))
+                        .child(self.switch("I am new to loft", Way::New, theme, cx)),
+                )
+            }));
         }
         // A problem makes the button work again.
         let busy = start.sent && self.snapshot.problem.is_none();
         let content = div().flex().flex_col().gap(px(16.));
-        if start.adding {
+        if start.way == Way::Words {
             let ready = !start.words.read(cx).is_blank() && !busy;
             return self.alone(
                 content
-                    .child(parts::title("Add this device", cx))
+                    .child(parts::title("Use your 24 words", cx))
                     .child(parts::say(
-                        "Type the 24 words that you saved when you started loft. They stay on this device only until you are in.",
+                        "For when you have no other device with loft. The words stay on this device only until you are in.",
                         theme,
                         cx,
                     ))
                     .child(parts::field(&start.words, 10., theme).min_h(px(120.)).items_start())
                     .child(self.with_paste(&start.attic, theme, cx))
                     .child(parts::small(
-                        "It is on your other device under Settings, Add another device. The link of your attic works too.",
+                        "Your messages are in your attic. Its link says where that is: the one you used first, or the one that loft-attic shows when it starts.",
                         theme.low,
                         cx,
                     ))
@@ -179,7 +214,7 @@ impl Loft {
                         cx,
                         cx.listener(|this, _, window, cx| this.add_this(window, cx)),
                     ))
-                    .child(self.switch("I am new to loft", false, theme, cx)),
+                    .child(self.switch("I have another device", Way::Code, theme, cx)),
             );
         }
         let ready = !start.name.read(cx).is_blank() && !busy;
@@ -209,14 +244,14 @@ impl Loft {
                     cx,
                     cx.listener(|this, _, window, cx| this.create(window, cx)),
                 ))
-                .child(self.switch("I already use loft on another device", true, theme, cx)),
+                .child(self.switch("I already use loft", Way::Code, theme, cx)),
         )
     }
 
     fn switch(
         &self,
         label: &'static str,
-        adding: bool,
+        way: Way,
         theme: Theme,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
@@ -226,11 +261,20 @@ impl Loft {
             true,
             theme,
             cx,
-            cx.listener(move |this, _, _, cx| {
-                this.start.adding = adding;
+            cx.listener(move |this, _, window, cx| {
+                match way {
+                    Way::Code => this.show_code(window, cx),
+                    Way::New | Way::Words => this.handle.send(Command::StopAddCode),
+                }
+                this.start.way = way;
                 cx.notify();
             }),
         )
+    }
+
+    /// Is this a tab of an iPhone, and should loft open from the home screen instead?
+    pub(crate) fn goes_to_home_screen(&self, cx: &App) -> bool {
+        cx.global::<Host>().home_screen_first && !self.start.in_browser
     }
 
     /// An iPhone keeps the storage of a tab and of a home-screen app apart. So the app comes first.
@@ -243,6 +287,50 @@ impl Loft {
                 .child(div().flex_1().min_w_0().child(text))
         };
         let (size, line) = parts::text_size(cx);
+        if let Some(link) = self.waiting_link.clone().filter(|link| is_add_link(link)) {
+            let label = self.copy_label("Copy the link", &link);
+            let steps = if is_from_new_device(&link) {
+                [
+                    "Open loft from your home screen.",
+                    "Go to Settings, Add another device.",
+                    "Tap Scan a code instead. Or copy the link here and paste it there.",
+                ]
+            } else {
+                [
+                    "Is loft not on your home screen yet? Tap Share in Safari, then Add to Home Screen.",
+                    "Open loft from there and tap I already use loft.",
+                    "Tap Scan a code instead. Or copy the link here and paste it there.",
+                ]
+            };
+            let numbered = ["1", "2", "3"].into_iter().zip(steps);
+            return self.alone(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(16.))
+                    .child(parts::title("Go on in the loft app", cx))
+                    .child(parts::say(
+                        "The camera opened Safari. Safari cannot hand this code to the loft on your home screen.",
+                        theme,
+                        cx,
+                    ))
+                    .child(
+                        parts::card(theme)
+                            .text_size(size)
+                            .line_height(line)
+                            .children(numbered.map(|(number, text)| step(number, text))),
+                    )
+                    .child(parts::button(
+                        label,
+                        Kind::Main,
+                        true,
+                        theme,
+                        cx,
+                        cx.listener(move |this, _, _, cx| this.copy(link.clone(), cx)),
+                    ))
+                    .child(self.stay_in_browser(theme, cx)),
+            );
+        }
         let invite = self.waiting_link.clone().map(|link| {
             let label = self.copy_label("Copy the link", &link);
             parts::card(theme)
@@ -280,17 +368,24 @@ impl Loft {
                         .child(step("2", "Choose Add to Home Screen."))
                         .child(step("3", "Open loft from your home screen.")),
                 )
-                .child(parts::button(
-                    "Stay in the browser",
-                    Kind::Plain,
-                    true,
-                    theme,
-                    cx,
-                    cx.listener(|this, _, _, cx| {
-                        this.start.in_browser = true;
-                        cx.notify();
-                    }),
-                )),
+                .child(self.stay_in_browser(theme, cx)),
+        )
+    }
+
+    fn stay_in_browser(&self, theme: Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        parts::button(
+            "Stay in the browser",
+            Kind::Plain,
+            true,
+            theme,
+            cx,
+            cx.listener(|this, _, window, cx| {
+                this.start.in_browser = true;
+                if let Some(link) = this.waiting_link.take_if(|link| is_add_link(link)) {
+                    this.open_add_link(link, window, cx);
+                }
+                cx.notify();
+            }),
         )
     }
 
@@ -375,7 +470,7 @@ impl Loft {
             content
                 .child(parts::title("Save these 24 words", cx))
                 .child(parts::say(
-                    "They bring you back if you lose this device, and they add your other devices. Nobody can get them back for you. Anyone who has them can be you.",
+                    "They bring you back when you have no device left. Nobody can get them back for you. Anyone who has them can be you.",
                     theme,
                     cx,
                 ))
