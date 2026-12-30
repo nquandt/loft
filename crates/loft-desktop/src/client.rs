@@ -38,7 +38,7 @@ impl Running {
 
 /// `data` keeps everything in that folder, also the key: for tests, and for a second copy.
 pub fn start(data: Option<PathBuf>, relay: Option<String>) -> io::Result<(Handle, Running)> {
-    let config = Config { site: SITE.unwrap_or("https://loft.femur.dev").into() };
+    let config = Config { site: SITE.unwrap_or("https://loft.femur.dev").into(), calls: false };
     let relays = relay.map_or(Relays::Public, |url| Relays::Custom(vec![url]));
     let key = match &data {
         Some(folder) => KeySource::File(folder.join("key")),

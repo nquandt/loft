@@ -35,7 +35,7 @@ impl App {
     fn start(folder: &Path, name: &'static str, relays: &Relays) -> Self {
         let (handle, worker) = channel();
         let (folder, relays) = (folder.to_owned(), relays.clone());
-        let config = Config { site: "https://loft.example".into() };
+        let config = Config { site: "https://loft.example".into(), calls: true };
         let task = tokio::spawn(async move {
             loft_client::run(|| store(&folder, name), config, relays, worker).await
         });

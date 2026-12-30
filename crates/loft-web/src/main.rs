@@ -4,6 +4,8 @@
 #[cfg(target_family = "wasm")]
 mod app;
 #[cfg(target_family = "wasm")]
+mod calls;
+#[cfg(target_family = "wasm")]
 mod client;
 #[cfg(target_family = "wasm")]
 mod host;

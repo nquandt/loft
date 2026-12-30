@@ -16,7 +16,7 @@ use std::rc::Rc;
 use gpui::{
     App, AppContext as _, Entity, Global, KeyBinding, Window, WindowAppearance, WindowOptions,
 };
-use loft_client::Handle;
+use loft_client::{ConversationId, Handle, Route};
 
 pub use app::Loft;
 pub use assets::Assets;
@@ -48,6 +48,9 @@ pub struct Host {
     pub notifications: Notifications,
     /// Asks for permission and subscribes. Runs inside the person's tap.
     pub turn_on_notifications: Option<TurnOn>,
+    /// Makes voice calls, if the program can. Runs inside the person's tap.
+    pub calls: Option<Rc<dyn Fn(CallAction)>>,
+    pub call: Option<Call>,
     /// Opens the system's share sheet with a link.
     pub share: Option<Share>,
 }
@@ -68,6 +71,8 @@ impl Default for Host {
             sizes: None,
             notifications: Notifications::None,
             turn_on_notifications: None,
+            calls: None,
+            call: None,
             share: None,
         }
     }
@@ -89,6 +94,44 @@ pub enum Notifications {
 /// Tells the interface about a change that the program saw.
 pub fn set_notifications(state: Notifications, cx: &mut App) {
     cx.global_mut::<Host>().notifications = state;
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum CallAction {
+    Start(ConversationId),
+    Answer,
+    /// Also declines.
+    HangUp,
+    Mute(bool),
+}
+
+/// The one voice call of this device.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Call {
+    pub conversation: ConversationId,
+    pub phase: CallPhase,
+    /// How the sound travels, while there is some.
+    pub route: Option<Route>,
+    pub muted: bool,
+    /// The system took the microphone, such as for a phone call.
+    pub paused: bool,
+    pub they_are_muted: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum CallPhase {
+    Calling,
+    /// They call.
+    Ringing,
+    Connecting,
+    Talking,
+    /// Why, in a word of the call protocol.
+    Ended(String),
+}
+
+/// Tells the interface about a change of the call.
+pub fn set_call(call: Option<Call>, cx: &mut App) {
+    cx.global_mut::<Host>().call = call;
 }
 
 /// Loads fonts and keys, then opens the one window. `then` runs when the window is open.

@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, VecDeque};
 
 use loft_attic::{Attic, Push};
-use loft_client::{Command, Config, Conversation, Core, InviteState, Snapshot, Stage};
+use loft_client::{CallEvent, Command, Config, Conversation, Core, InviteState, Snapshot, Stage};
 use loft_data::DeviceId;
 use loft_net::{Message, Peer};
 
@@ -21,6 +21,8 @@ pub struct World {
     pub attic_disk: Disk,
     pub attic_on: bool,
     pub pushes: Vec<Push>,
+    /// What the programs were told about calls.
+    pub calls: Vec<(usize, CallEvent)>,
     pub now: u64,
     /// Whether clients may also connect to each other.
     pub direct: bool,
@@ -33,7 +35,7 @@ pub struct World {
 pub const ATTIC: usize = usize::MAX;
 
 fn config() -> Config {
-    Config { site: "https://loft.example".into() }
+    Config { site: "https://loft.example".into(), calls: true }
 }
 
 fn rows(disk: &Disk) -> Vec<(Vec<u8>, Vec<u8>)> {
@@ -55,6 +57,7 @@ impl World {
             attic_disk: Disk::new(),
             attic_on: true,
             pushes: vec![],
+            calls: vec![],
             now: 1_000_000,
             direct: false,
             links: vec![],
@@ -94,6 +97,7 @@ impl World {
             self.clients[i].core.snapshot();
             let out = self.clients[i].core.take_effects();
             store(&mut self.clients[i].disk, out.puts, out.deletes);
+            self.calls.extend(out.calls.into_iter().map(|event| (i, event)));
             for (to, message) in out.sends {
                 let to = self.index(to);
                 self.post(i, to, message);

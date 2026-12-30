@@ -1,5 +1,6 @@
 // Starts the web app, and does for it what only a page can do. The app finds the object `loft`
-// (src/host.rs) and adds its own functions to it: openLink, wake, askSafe and, for tests, state.
+// (src/host.rs) and adds its own functions to it: openLink, wake, askSafe, those for calls and, for tests, state.
+import { createCall } from './call.js';
 import { keepUpdated } from './update.js';
 
 const VERSION = '__VERSION__';
@@ -104,6 +105,65 @@ function tellUpdate(reload) {
 }
 
 let shown = '', safe = false;
+
+// Voice calls. The app passes on the signals and draws the buttons.
+let calling = { phase: 'idle' };
+const call = createCall({
+  send: (message) => loft.sendCall?.(message),
+  sendFrame: (bytes) => loft.sendVoice?.(bytes),
+  // It tells a device its public address, and sees nothing of the call.
+  iceServers: [{ urls: 'stun:stun.cloudflare.com:3478' }],
+  relayOnly: local && query.has('relayOnly'),
+  microphone: local ? globalThis.testMicrophone : undefined,
+  onState(state) {
+    calling = state;
+    ringing(state.phase === 'ringing');
+    // Later, because a tap in the app may be the cause, and the app is busy with it.
+    queueMicrotask(() => loft.callState?.(state.phase === 'idle' && !state.reason ? null : state));
+    if (state.phase === 'idle' && state.reason) setTimeout(() => { if (calling === state) loft.callState?.(null); }, 6000);
+  },
+});
+if (local) {
+  globalThis.testCall = call;
+  Object.defineProperty(globalThis, 'testCallState', { get: () => calling });
+}
+
+let bell;
+function ringing(on) {
+  if (on === !!bell) return;
+  if (!on) {
+    clearInterval(bell.timer);
+    bell.context.close();
+    bell = null;
+    return;
+  }
+  // Respects the silent switch, and does not stop the person's music.
+  if (navigator.audioSession) navigator.audioSession.type = 'ambient';
+  const context = new AudioContext();
+  const ring = () => {
+    navigator.vibrate?.([300, 200, 300]);
+    for (const [after, pitch] of [[0, 660], [0.22, 880]]) {
+      const [tone, volume] = [new OscillatorNode(context, { frequency: pitch }), new GainNode(context, { gain: 0 })];
+      const start = context.currentTime + after;
+      volume.gain.setValueAtTime(0.0001, start);
+      volume.gain.exponentialRampToValueAtTime(0.25, start + 0.03);
+      volume.gain.exponentialRampToValueAtTime(0.0001, start + 0.6);
+      tone.connect(volume).connect(context.destination);
+      tone.start(start);
+      tone.stop(start + 0.7);
+    }
+  };
+  context.resume().catch(() => {});
+  ring();
+  bell = { context, timer: setInterval(ring, 2500) };
+}
+// A page in the background can still say that someone calls.
+async function announce(name) {
+  if (document.visibilityState === 'visible' || !pushWorks || Notification.permission !== 'granted') return;
+  const registration = await navigator.serviceWorker.ready;
+  registration.showNotification(name || 'loft', { body: 'Calls you', icon: '/icon-192.png', tag: 'call' }).catch(() => {});
+}
+addEventListener('pagehide', (event) => { if (!event.persisted) call.hangUp(); });
 globalThis.loft = {
   demo: demo === '1' ? 'welcome' : demo,
   relay: local ? query.get('relay') : null,
@@ -140,6 +200,17 @@ globalThis.loft = {
   },
   share(url) { navigator.share({ url }).catch(() => {}); },
   setState(text) { shown = text; },
+  canCall: 'RTCPeerConnection' in window && !!navigator.mediaDevices,
+  // These run inside a tap: browsers give the microphone only then.
+  startCall(conversation) { call.start(conversation); },
+  answerCall() { call.answer(); },
+  hangUp() { call.hangUp(); },
+  mute(text) { call.mute(text === 'yes'); },
+  callEvent(message) {
+    if (message.kind === 'ring') announce(message.name);
+    call.signal(message);
+  },
+  hearVoice(bytes) { call.frame(bytes); },
   setSafe(text) { safe = text === 'yes'; },
   readState() { this.state?.(); return shown; },
   ready() {
@@ -164,7 +235,7 @@ async function start() {
     build: VERSION,
     registered,
     // Before the app runs there is nothing to lose. It says no while there is a draft or a secret.
-    safe() { safe = !ready; loft.askSafe?.(''); return safe; },
+    safe() { safe = !ready; loft.askSafe?.(''); return safe && calling.phase === 'idle'; },
     tell: tellUpdate,
   });
   const mine = demo !== null || await first();

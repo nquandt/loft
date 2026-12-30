@@ -254,7 +254,7 @@ impl Net {
             .receive_window(WINDOW.into())
             .send_window(WINDOW.into())
             // Datagrams only carry the probe of `wake`; nobody reads them.
-            .datagram_receive_buffer_size(Some(1024))
+            .datagram_receive_buffer_size(Some(VOICE_BUFFER))
             .build();
         let (builder, relays) = match relays {
             Relays::Public => {
@@ -560,6 +560,9 @@ impl Inner {
         state.events = None;
     }
 }
+
+/// Voice that waits to be read, about a second of it. The oldest goes first.
+const VOICE_BUFFER: usize = 16 * 1024;
 
 /// The public relays of iroh, without the dot at the end of their host names. Safari refuses
 /// their certificates with it. Every program must use the same form, because devices dial the

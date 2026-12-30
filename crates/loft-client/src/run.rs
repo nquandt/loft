@@ -5,7 +5,7 @@ use loft_net::{Hub, Incoming, Limits, Relays};
 use loft_store::{Batch, Error as StoreError, Store};
 use n0_future::time::{self, Duration, SystemTime};
 
-use crate::api::{Command, Snapshot, Stage, Worker};
+use crate::api::{CallEvent, Command, Snapshot, Stage, Worker};
 use crate::core::{Config, Core, Effects};
 
 /// Why the client stopped, in words for the person.
@@ -91,6 +91,12 @@ where
     loop {
         tokio::select! {
             command = worker.commands.recv() => {
+                if let Some(Command::Voice(frame)) = command {
+                    if let Some(device) = core.voice_to(&frame) {
+                        hub.send_voice(device, &frame);
+                    }
+                    continue;
+                }
                 let Some(command) = command else {
                     hub.close().await;
                     return Ok(End::Closed);
@@ -109,11 +115,23 @@ where
             }
             incoming = hub.next() => {
                 let Some(incoming) = incoming else { return Err(Failure("The network stopped.".into())) };
+                // Fifty times a second, and nothing to store or show.
+                if let Incoming::Voice(from, frame) = incoming {
+                    if core.hears(from, &frame) {
+                        let _ = worker.calls.send(CallEvent::Voice(frame));
+                    }
+                    continue;
+                }
                 handle(&mut core, incoming);
                 for _ in 1..TOGETHER {
                     // Only what is here already.
                     let Some(Some(incoming)) = n0_future::future::poll_once(hub.next()).await else { break };
-                    handle(&mut core, incoming);
+                    match incoming {
+                        Incoming::Voice(from, frame) if core.hears(from, &frame) => {
+                            let _ = worker.calls.send(CallEvent::Voice(frame));
+                        }
+                        incoming => handle(&mut core, incoming),
+                    }
                 }
             }
             _ = clock.tick() => {
@@ -135,6 +153,8 @@ fn handle(core: &mut Core, incoming: Incoming) {
         Incoming::Connected(peer) => core.connected(peer, now_ms()),
         Incoming::Disconnected(device) => core.disconnected(device),
         Incoming::Message(device, message) => core.message(device, message, now_ms()),
+        // Of no call.
+        Incoming::Voice(..) => {}
     }
 }
 
@@ -151,7 +171,7 @@ where
 {
     // First, because it also writes the rows for the service worker.
     let snapshot = core.snapshot();
-    let Effects { puts, deletes, sends } = core.take_effects();
+    let Effects { puts, deletes, sends, calls } = core.take_effects();
     if !puts.is_empty() || !deletes.is_empty() {
         save(open, store, &puts, &deletes).await?;
     }
@@ -159,6 +179,9 @@ where
         for (to, message) in sends {
             hub.send(to, message);
         }
+    }
+    for event in calls {
+        let _ = worker.calls.send(event);
     }
     worker.snapshots.send_if_modified(|shown| {
         let changed = **shown != snapshot;

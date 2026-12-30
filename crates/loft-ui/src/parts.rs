@@ -81,7 +81,7 @@ pub fn button(
         .items_center()
         .justify_center()
         .h(px(if touch { 48. } else { 34. }))
-        .rounded(px(if touch { 10. } else { 7. }))
+        .rounded(px(if touch { 24. } else { 7. }))
         .text_size(px(if touch { 16. } else { 13. }))
         .font_weight(FontWeight::MEDIUM)
         .whitespace_nowrap()

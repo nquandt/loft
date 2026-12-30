@@ -1,0 +1,37 @@
+[package]
+name = "voice-call"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "voice"
+path = "src/main.rs"
+
+[dependencies]
+voice-engine = { path = "../engine", features = ["testing"] }
+anyhow = "1"
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio"] }
+bytes = "1"
+fastrand = "2"
+if-addrs = "0.13"
+iroh = { version = "=1.7.0", default-features = false, features = ["tls-ring"] }
+postcard = { version = "1", features = ["alloc"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+str0m = { version = "=0.26.0", default-features = false }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "signal", "macros", "sync"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+# The cryptography of the system. The feature `rust-crypto` would bring in aws-lc, which is C.
+[target.'cfg(target_os = "macos")'.dependencies]
+str0m = { version = "=0.26.0", default-features = false, features = ["apple-crypto"] }
+
+[target.'cfg(windows)'.dependencies]
+str0m = { version = "=0.26.0", default-features = false, features = ["wincrypto"] }
+
+[dev-dependencies]
+iroh-relay = { version = "1.7", default-features = false, features = ["server"] }
+turn = "0.17.5"
+webrtc-util = "0.17.5"

@@ -18,6 +18,8 @@ pub struct Hub {
     inbox: mpsc::Receiver<(DeviceId, ConnectionId, Message)>,
     /// For the task of each new connection.
     inbox_sender: mpsc::Sender<(DeviceId, ConnectionId, Message)>,
+    voice: mpsc::Receiver<(DeviceId, ConnectionId, Vec<u8>)>,
+    voice_sender: mpsc::Sender<(DeviceId, ConnectionId, Vec<u8>)>,
     links: HashMap<DeviceId, Link>,
     /// Found together with another event.
     next: Option<Incoming>,
@@ -40,6 +42,7 @@ pub enum Incoming {
     Connected(Peer),
     Disconnected(DeviceId),
     Message(DeviceId, Message),
+    Voice(DeviceId, Vec<u8>),
 }
 
 impl Hub {
@@ -47,7 +50,9 @@ impl Hub {
         let (net, events) = Net::start(config).await?;
         // Small, so that a busy caller slows the peers instead of using memory.
         let (inbox_sender, inbox) = mpsc::channel(16);
-        Ok(Self { net, events, inbox, inbox_sender, links: HashMap::new(), next: None })
+        let (voice_sender, voice) = mpsc::channel(50);
+        let links = HashMap::new();
+        Ok(Self { net, events, inbox, inbox_sender, voice, voice_sender, links, next: None })
     }
 
     pub fn net(&self) -> &Net {
@@ -82,6 +87,11 @@ impl Hub {
                         }
                     }
                 },
+                Some((device, id, frame)) = self.voice.recv() => {
+                    if self.links.get(&device).is_some_and(|link| link.id == id) {
+                        return Some(Incoming::Voice(device, frame));
+                    }
+                }
                 Some((device, id, message)) = self.inbox.recv() => {
                     if self.links.get(&device).is_some_and(|link| link.id == id) {
                         return Some(Incoming::Message(device, message));
@@ -95,6 +105,7 @@ impl Hub {
         let (id, device, sender) = (connection.id(), connection.peer().device, connection.sender());
         let (outbox, mut queued) = mpsc::unbounded_channel();
         let inbox = self.inbox_sender.clone();
+        let voice = self.voice_sender.clone();
         let writer = sender.clone();
         let task = task::spawn(async move {
             let read = async {
@@ -104,6 +115,12 @@ impl Hub {
                     }
                 }
             };
+            let hear = async {
+                while let Some(frame) = writer.hear().await {
+                    // Late voice is worth nothing, so it does not wait.
+                    let _ = voice.try_send((device, id, frame));
+                }
+            };
             let write = async {
                 while let Some((frame, _permit)) = queued.recv().await {
                     if writer.send_frame(frame).await.is_err() {
@@ -111,7 +128,7 @@ impl Hub {
                     }
                 }
             };
-            tokio::join!(read, write);
+            tokio::join!(read, write, hear);
         });
         let space = Arc::new(Semaphore::new(OUTBOX));
         Link { id, outbox, space, task: AbortOnDropHandle::new(task), sender }
@@ -129,6 +146,13 @@ impl Hub {
             }
             // The task owns the connection, and `Net` reports its end.
             Err(_) => link.task.abort(),
+        }
+    }
+
+    /// Does nothing if the device is not connected.
+    pub fn send_voice(&self, to: DeviceId, frame: &[u8]) {
+        if let Some(link) = self.links.get(&to) {
+            link.sender.send_voice(frame);
         }
     }
 

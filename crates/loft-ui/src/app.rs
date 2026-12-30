@@ -545,6 +545,7 @@ impl Render for Loft {
                 ),
             )
         });
+        let call = self.call_bar(theme, cx);
         let offline = self.offline.then(|| {
             self.strip(
                 "offline",
@@ -629,6 +630,7 @@ impl Render for Loft {
                     .flex()
                     .flex_col()
                     .when(strip, |d| d.pt(px(BLURRED_STRIP)))
+                    .children(call)
                     .children(problem)
                     .children(offline)
                     .child(screen),

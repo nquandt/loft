@@ -10,7 +10,7 @@ fn page() -> JsValue {
     get(&js_sys::global(), "loft")
 }
 
-fn get(object: &JsValue, name: &str) -> JsValue {
+pub fn get(object: &JsValue, name: &str) -> JsValue {
     Reflect::get(object, &name.into()).unwrap_or_default()
 }
 
@@ -24,10 +24,14 @@ pub fn text(name: &str) -> Option<String> {
 
 /// Calls a function of the page at once, so that a tap still counts as a tap.
 pub fn call(name: &str, argument: &str) -> JsValue {
+    call_with(name, &argument.into())
+}
+
+pub fn call_with(name: &str, argument: &JsValue) -> JsValue {
     let page = page();
     let result = get(&page, name)
         .dyn_into::<Function>()
-        .and_then(|function| function.call1(&page, &argument.into()));
+        .and_then(|function| function.call1(&page, argument));
     result.unwrap_or_else(|error| {
         log::error!("{name}: {error:?}");
         JsValue::UNDEFINED
@@ -36,8 +40,11 @@ pub fn call(name: &str, argument: &str) -> JsValue {
 
 /// Gives the page a function to call for the rest of its life.
 pub fn listen(name: &str, run: impl Fn(String) + 'static) {
-    let closure =
-        Closure::<dyn Fn(JsValue)>::new(move |v: JsValue| run(v.as_string().unwrap_or_default()));
+    listen_value(name, move |value| run(value.as_string().unwrap_or_default()));
+}
+
+pub fn listen_value(name: &str, run: impl Fn(JsValue) + 'static) {
+    let closure = Closure::<dyn Fn(JsValue)>::new(run);
     Reflect::set(&page(), &name.into(), &closure.into_js_value()).ok();
 }
 

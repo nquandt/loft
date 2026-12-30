@@ -62,3 +62,20 @@ async fn a_device_for_which_too_much_waits_is_disconnected() {
     }
     assert!(matches!(next(&mut a).await, Incoming::Disconnected(d) if d == peer(2).device));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn voice_passes_beside_the_messages() {
+    let (mut a, mut b) = (hub(1).await, hub(2).await);
+    a.keep_connected([address(b.net()).await]);
+    assert!(matches!(next(&mut a).await, Incoming::Connected(_)));
+    assert!(matches!(next(&mut b).await, Incoming::Connected(_)));
+    // The probe uses datagrams too.
+    a.net().wake();
+    a.send_voice(peer(2).device, b"hello");
+    match next(&mut b).await {
+        Incoming::Voice(from, frame) => {
+            assert_eq!((from, &frame[..]), (peer(1).device, &b"hello"[..]))
+        }
+        other => panic!("{other:?}"),
+    }
+}

@@ -1,4 +1,6 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+
+use loft_net::{CallId, CallSignal};
 
 use tokio::sync::{mpsc, watch};
 
@@ -178,6 +180,18 @@ pub enum Command {
     /// Removes everything from this device. The person can then add it again with the words.
     StartOver,
     DismissProblem,
+    /// Rings the other person of this conversation. What happens next arrives as `CallEvent`.
+    Ring {
+        conversation: ConversationId,
+        call: CallId,
+    },
+    /// For the other side of a call.
+    CallSignal {
+        call: CallId,
+        signal: CallSignal,
+    },
+    /// Sound for the other side. It starts with the first 4 bytes of the call's id.
+    Voice(Vec<u8>),
     /// The app is visible again or the network changed: connect and sync now.
     Wake,
 }
@@ -189,9 +203,20 @@ impl std::fmt::Debug for Command {
     }
 }
 
+/// For the part of the program that makes calls.
+#[derive(Clone, Debug)]
+pub enum CallEvent {
+    Rings { conversation: ConversationId, name: String, call: CallId },
+    Signal { call: CallId, signal: CallSignal },
+    Voice(Vec<u8>),
+}
+
+type CallEvents = Arc<Mutex<Option<mpsc::UnboundedReceiver<CallEvent>>>>;
+
 /// Held by the interface.
 #[derive(Clone, Debug)]
 pub struct Handle {
+    calls: CallEvents,
     commands: mpsc::UnboundedSender<Command>,
     snapshots: watch::Receiver<Arc<Snapshot>>,
 }
@@ -199,6 +224,7 @@ pub struct Handle {
 /// Held by whatever does the work: the real client, or a fake one for the interface.
 #[derive(Debug)]
 pub struct Worker {
+    pub calls: mpsc::UnboundedSender<CallEvent>,
     pub commands: mpsc::UnboundedReceiver<Command>,
     pub snapshots: watch::Sender<Arc<Snapshot>>,
 }
@@ -206,13 +232,23 @@ pub struct Worker {
 pub fn channel() -> (Handle, Worker) {
     let (send, commands) = mpsc::unbounded_channel();
     let (snapshots, receive) = watch::channel(Arc::new(Snapshot::default()));
-    (Handle { commands: send, snapshots: receive }, Worker { commands, snapshots })
+    let (calls, events) = mpsc::unbounded_channel();
+    let events = Arc::new(Mutex::new(Some(events)));
+    (
+        Handle { calls: events, commands: send, snapshots: receive },
+        Worker { calls, commands, snapshots },
+    )
 }
 
 impl Handle {
     /// Does nothing if the client has stopped.
     pub fn send(&self, command: Command) {
         let _ = self.commands.send(command);
+    }
+
+    /// Only the first caller gets them.
+    pub fn take_calls(&self) -> Option<mpsc::UnboundedReceiver<CallEvent>> {
+        self.calls.lock().ok()?.take()
     }
 
     pub fn snapshot(&self) -> Arc<Snapshot> {

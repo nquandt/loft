@@ -145,7 +145,26 @@ pub enum Route {
     Relay,
 }
 
+/// The first byte of a datagram with voice. `Inner::probe` sends others.
+const VOICE: u8 = 1;
+
 impl Sender {
+    /// May get lost, and never waits behind messages.
+    pub fn send_voice(&self, frame: &[u8]) {
+        let bytes: Vec<u8> = std::iter::once(VOICE).chain(frame.iter().copied()).collect();
+        let _ = self.link.conn.send_datagram(bytes.into());
+    }
+
+    /// The next voice frame of the peer. `None` after the connection ended.
+    pub async fn hear(&self) -> Option<Vec<u8>> {
+        loop {
+            let datagram = self.link.conn.read_datagram().await.ok()?;
+            if let Some((&VOICE, frame)) = datagram.split_first() {
+                return Some(frame.to_vec());
+            }
+        }
+    }
+
     /// `None` while no path is chosen.
     pub fn route(&self) -> Option<Route> {
         let paths = self.link.conn.paths();

@@ -1,0 +1,383 @@
+// A voice call with one person. The sound goes over WebRTC if the two browsers reach each other,
+// and as Opus frames over `sendFrame` while they do not.
+//
+//   const call = createCall({ send, sendFrame, onState, iceServers });
+//   call.start(peer)  call.answer()  call.mute(on)  call.hangUp()     // the first two inside a tap
+//   call.signal(message)  call.frame(bytes)                       // what the peer sent
+//
+// `peer` is any name for the other person. The message `ring` carries it, in both directions.
+//
+// `send` must deliver each message once and in order, over a channel that proves who the peer
+// is: the fingerprint in the SDP is what makes the WebRTC sound private. `sendFrame` may lose.
+//
+// onState gets { phase, peer, path, muted, micPaused, peerMic, reason }:
+//   phase    idle, calling, ringing, connecting, talking
+//   path     direct, relay, or null before there is sound
+//   muted    by the person
+//   micPaused  by the system, such as a phone call on an iPhone
+//   peerMic  whether the peer sends its voice
+//   reason   why the last call ended, if not by this person: hung up, missed, declined, busy,
+//            no answer, lost, no microphone, failed, and what `send` answers with
+
+import { createRelayAudio, relayAudioWorks } from './relay-audio.js';
+
+const LIMITS = {
+  ring: 45_000,
+  // From the answer to the use of the relay. Most direct paths are there in a second.
+  firstDirect: 1_500,
+  // During a call, once the browser says that the path is gone. That takes it about 5 seconds.
+  directAgain: 300,
+  // So the page counts the packets itself. This long without one means the same.
+  deaf: 1_000,
+  retryDirect: 10_000,
+  lost: 20_000,
+};
+const TICK = 100;
+
+export function createCall({ send, sendFrame, onState = () => {}, iceServers = [], relayOnly = false, limits = {}, microphone = openMicrophone }) {
+  const limit = { ...LIMITS, ...limits };
+  let now = null; // the call that is going on
+  let reason = null;
+  let last = null;
+  let sink = '';
+  let shown = '';
+
+  function publish() {
+    const state = {
+      phase: now?.phase ?? 'idle',
+      peer: now?.peer ?? last,
+      path: now?.phase === 'talking' ? path(now) : null,
+      muted: now?.muted ?? false,
+      micPaused: now?.micPaused ?? false,
+      peerMic: now?.peerMic ?? true,
+      reason,
+    };
+    const text = JSON.stringify(state);
+    if (text === shown) return;
+    shown = text;
+    onState(state);
+  }
+
+  function begin(id, phase, peer) {
+    reason = null;
+    now = {
+      id, phase, peer, muted: false, micPaused: false, peerMic: true, mic: null, stream: null, pc: null, relay: null,
+      offers: false, waiting: [], since: Date.now(), heard: 0, relayed: 0, noDirect: 0, tried: 0, ticked: Date.now(),
+      frames: 0, ticks: 0, packets: 0, arrived: 0, deaf: false,
+    };
+    now.timer = setInterval(tick, TICK, now);
+    return now;
+  }
+
+  function end(why, tell = why) {
+    if (!now) return;
+    const call = now;
+    now = null;
+    last = call.peer;
+    reason = why;
+    if (tell) send({ kind: 'end', call: call.id, reason: tell });
+    clearInterval(call.timer);
+    call.pc?.close();
+    call.relay?.close();
+    call.stream?.getTracks().forEach((track) => track.stop());
+    for (const player of [call.direct, call.fallback]) player?.pause();
+    call.lock?.then((lock) => lock?.release());
+    document.removeEventListener('visibilitychange', wake);
+    if (navigator.audioSession) navigator.audioSession.type = 'auto';
+    publish();
+  }
+
+  /** Must run inside the tap, because the browser asks for permission here. */
+  function openMic(call) {
+    // Otherwise the silent switch of an iPhone can silence the call.
+    if (navigator.audioSession) navigator.audioSession.type = 'play-and-record';
+    keepAwake();
+    document.addEventListener('visibilitychange', wake);
+    call.mic = microphone().then((stream) => record(call, stream));
+    return call.mic.then(() => now === call, (error) => {
+      console.warn('microphone:', error);
+      if (now === call) end('no microphone');
+      return false;
+    });
+  }
+
+  function record(call, stream) {
+    const [track] = stream.getAudioTracks();
+    if (now !== call) return track.stop();
+    call.stream?.getTracks().forEach((old) => old.stop());
+    call.stream = stream;
+    track.enabled = !call.muted;
+    const changed = () => {
+      const paused = track.muted || track.readyState === 'ended';
+      if (call.stream !== stream || paused === call.micPaused) return;
+      call.micPaused = paused;
+      tellMic(call);
+    };
+    track.onmute = track.onunmute = track.onended = changed;
+    changed();
+    // Only after a pause: the voice so far came from the old track.
+    call.pc?.getSenders()[0].replaceTrack(track);
+    call.relay?.close();
+    call.relay = null;
+  }
+
+  // An iPhone that locks itself may take the microphone away.
+  function keepAwake() {
+    if (now && document.visibilityState === 'visible') now.lock = navigator.wakeLock?.request('screen').catch(() => null);
+  }
+
+  /** The page is visible again. WebKit does not always give the microphone back (bug 208516). */
+  function wake() {
+    keepAwake();
+    const call = now;
+    if (!call?.stream || document.visibilityState !== 'visible') return;
+    setTimeout(() => {
+      const [track] = call.stream.getAudioTracks();
+      if (now !== call || (!track.muted && track.readyState === 'live')) return;
+      microphone().then((stream) => record(call, stream)).catch((error) => console.warn('microphone:', error));
+    }, 1000);
+  }
+
+  function tellMic(call) {
+    if (now !== call) return;
+    // Before the ring, the peer does not know this call.
+    if (call.pc) send({ kind: 'mic', call: call.id, on: !call.muted && !call.micPaused });
+    publish();
+  }
+
+  function connect(call, offers) {
+    call.phase = 'connecting';
+    call.offers = offers;
+    call.since = call.heard = call.noDirect = call.tried = Date.now();
+    // Without a TURN server, 'relay' means that WebRTC never finds a path.
+    const pc = call.pc = new RTCPeerConnection({ iceServers, iceTransportPolicy: relayOnly ? 'relay' : 'all' });
+    pc.addTrack(call.stream.getAudioTracks()[0], call.stream);
+    pc.onicecandidate = ({ candidate }) => {
+      if (candidate && now === call) send({ kind: 'candidate', call: call.id, candidate: candidate.toJSON() });
+    };
+    pc.ontrack = ({ track }) => { call.direct = play(new MediaStream([track])); };
+    pc.onconnectionstatechange = () => {
+      if (pc.connectionState === 'connected') { call.arrived = Date.now(); call.deaf = false; } else call.noDirect ||= Date.now();
+      tick(call);
+    };
+    // Only the one who answered makes offers, so two offers never cross.
+    if (offers) pc.onnegotiationneeded = () => describe(call, 'offer').catch(failed(call));
+    if (call.muted || call.micPaused) tellMic(call);
+    publish();
+  }
+
+  async function describe(call, kind) {
+    await call.pc.setLocalDescription();
+    if (now === call) send({ kind, call: call.id, sdp: call.pc.localDescription.sdp });
+  }
+
+  const failed = (call) => (error) => {
+    console.error('call:', error);
+    if (now === call) end('failed');
+  };
+
+  function play(stream) {
+    const player = new Audio();
+    player.srcObject = stream;
+    if (sink) player.setSinkId(sink).catch(() => {});
+    player.play().catch((error) => console.warn('sound:', error));
+    return player;
+  }
+
+  const connected = (call) => call.pc?.connectionState === 'connected';
+  const hearsRelay = (call) => Date.now() - call.relayed < 300;
+  const works = (call) => connected(call) && !call.deaf;
+  const path = (call) => (works(call) && !hearsRelay(call) ? 'direct' : 'relay');
+
+  // A path mostly dies in both directions, so who hears nothing assumes that nobody hears him.
+  async function count(call) {
+    if (!connected(call)) return;
+    const packets = [...(await call.pc.getStats()).values()].find((it) => it.type === 'inbound-rtp')?.packetsReceived;
+    const time = Date.now();
+    if (packets !== call.packets || !call.peerMic) call.arrived = time;
+    call.packets = packets;
+    call.deaf = time - call.arrived > limit.deaf;
+  }
+
+  function tick(call) {
+    if (now !== call) return;
+    if (++call.ticks % 3 === 0) count(call);
+    const time = Date.now();
+    // The page was asleep. The peer may have ended the call, and it says so if it is asked.
+    if (time - call.ticked > 3_000) tellMic(call);
+    call.ticked = time;
+
+    if (call.phase === 'calling' || call.phase === 'ringing') {
+      if (time - call.since > limit.ring) end('no answer', call.phase === 'calling' ? 'no answer' : null);
+      return;
+    }
+    if (works(call)) call.heard = time;
+    if (connected(call)) {
+      call.noDirect = 0;
+    } else {
+      call.noDirect ||= time;
+      if (call.offers && time - Math.max(call.tried, call.noDirect) > limit.retryDirect) {
+        call.tried = time;
+        call.pc.restartIce();
+      }
+    }
+    if (time - call.heard > limit.lost) return end('lost');
+
+    // Each side decides for its own voice. The other one plays what arrives.
+    const wait = call.phase === 'talking' ? limit.directAgain : limit.firstDirect;
+    if (works(call)) call.relay?.send(false);
+    else if (call.deaf || time - call.noDirect > wait) relay(call)?.send(true);
+    // While a path dies, the same words can arrive on both.
+    if (call.direct) call.direct.muted = hearsRelay(call);
+    if (call.phase === 'connecting' && (connected(call) || hearsRelay(call))) call.phase = 'talking';
+    publish();
+  }
+
+  function relay(call) {
+    if (!call.relay && call.stream && relayAudioWorks()) {
+      const tag = new Uint8Array(8);
+      tag.set(tagOf(call.id));
+      call.relay = createRelayAudio(call.stream, (opus) => {
+        const bytes = new Uint8Array(8 + opus.length);
+        bytes.set(tag);
+        new DataView(bytes.buffer).setUint32(4, call.frames++);
+        bytes.set(opus, 8);
+        sendFrame?.(bytes);
+      });
+      const { ready } = call.relay;
+      ready.then((stream) => {
+        if (now !== call || !stream) return;
+        call.fallback?.pause();
+        call.fallback = play(stream);
+      }, failed(call));
+    }
+    return call.relay;
+  }
+
+  async function handle(message) {
+    if (message.kind === 'ring') return rung(message.call, message.peer);
+    const call = now;
+    if (!call || call.id !== message.call) {
+      // Such as a peer that slept through the end. It must not wait for silence to notice.
+      if (message.kind !== 'end') send({ kind: 'end', call: message.call, reason: 'lost' });
+      return;
+    }
+    switch (message.kind) {
+      case 'end': {
+        const missed = call.phase === 'ringing' && ['hung up', 'no answer'].includes(message.reason);
+        return end(missed ? 'missed' : message.reason, null);
+      }
+      case 'mic': call.peerMic = message.on; return publish();
+      case 'offer':
+        if (call.phase === 'calling') {
+          await call.mic;
+          if (now !== call) return;
+          connect(call, false);
+        }
+        if (!call.pc || call.offers) return;
+        await describeRemote(call, 'offer', message.sdp);
+        return describe(call, 'answer');
+      case 'answer':
+        return call.offers ? describeRemote(call, 'answer', message.sdp) : undefined;
+      case 'candidate':
+        if (!call.pc?.remoteDescription) return void call.waiting.push(message.candidate);
+        // A candidate of a path type that this browser does not know is no reason to stop.
+        return call.pc.addIceCandidate(message.candidate).catch((error) => console.warn('candidate:', error));
+    }
+  }
+
+  async function describeRemote(call, type, sdp) {
+    await call.pc.setRemoteDescription({ type, sdp });
+    for (const candidate of call.waiting.splice(0)) await call.pc.addIceCandidate(candidate).catch(() => {});
+  }
+
+  function rung(id, peer) {
+    if (!now) {
+      begin(id, 'ringing', peer);
+      return publish();
+    }
+    if (now.id === id) return;
+    if (now.phase !== 'calling' || now.peer !== peer) return send({ kind: 'end', call: id, reason: 'busy' });
+    // Both called at once. The smaller id wins, and whoever has the other one answers.
+    if (id < now.id) {
+      now.id = id;
+      now.phase = 'ringing';
+      accept(now);
+    }
+  }
+
+  async function accept(call) {
+    const ready = await call.mic.then(() => now === call, () => false);
+    if (ready) connect(call, true);
+  }
+
+  let queue = Promise.resolve();
+  return {
+    async start(peer) {
+      if (now) return;
+      const call = begin(crypto.randomUUID().replaceAll('-', ''), 'calling', peer);
+      publish();
+      // The id changes if the peer called at the same time.
+      const { id } = call;
+      if (await openMic(call) && call.id === id) {
+        call.since = Date.now();
+        send({ kind: 'ring', call: id, peer });
+      }
+    },
+    async answer() {
+      const call = now;
+      if (call?.phase !== 'ringing' || call.mic) return;
+      openMic(call);
+      accept(call);
+    },
+    hangUp() { end(null, now?.phase === 'ringing' ? 'declined' : 'hung up'); },
+    mute(on) {
+      if (!now) return;
+      now.muted = on;
+      now.stream?.getAudioTracks().forEach((track) => { track.enabled = !on; });
+      tellMic(now);
+    },
+    /** A device id from enumerateDevices. On an iPhone this chooses speaker or earpiece. */
+    async output(id) {
+      sink = id;
+      for (const player of [now?.direct, now?.fallback]) await player?.setSinkId(id);
+    },
+    signal(message) {
+      queue = queue.then(() => handle(message)).catch((error) => failed(now)(error));
+    },
+    frame(bytes) {
+      const call = now;
+      if (!call || bytes.length <= 8 || tagOf(call.id).some((byte, i) => byte !== bytes[i])) return;
+      if (call.phase !== 'connecting' && call.phase !== 'talking') return;
+      const number = new DataView(bytes.buffer, bytes.byteOffset).getUint32(4);
+      if (!relay(call)?.receive(number, bytes.subarray(8))) return;
+      call.relayed = call.heard = Date.now();
+    },
+    /** What the person hears now, for a level meter. */
+    heard() { return (now && hearsRelay(now) ? now.fallback : now?.direct)?.srcObject ?? null; },
+    async inspect() {
+      const report = await now?.pc?.getStats();
+      const stats = report ? [...report.values()] : [];
+      const pair = stats.find((it) => it.type === 'candidate-pair' && it.nominated && it.state === 'succeeded');
+      const inbound = stats.find((it) => it.type === 'inbound-rtp');
+      return {
+        connection: now?.pc?.connectionState,
+        pair: pair && { local: report.get(pair.localCandidateId)?.candidateType, remote: report.get(pair.remoteCandidateId)?.candidateType, roundTrip: Math.round(pair.currentRoundTripTime * 1000) },
+        packets: inbound && { received: inbound.packetsReceived, lost: inbound.packetsLost },
+        relay: now?.relay?.stats(),
+      };
+    },
+  };
+}
+
+function openMicrophone() {
+  if (!navigator.mediaDevices) return Promise.reject(new Error('needs https'));
+  return navigator.mediaDevices.getUserMedia({
+    audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
+  });
+}
+
+/** Enough of the call id to drop frames of an earlier call. */
+function tagOf(id) {
+  return Uint8Array.from({ length: 4 }, (_, i) => parseInt(id.slice(i * 2, i * 2 + 2), 16));
+}

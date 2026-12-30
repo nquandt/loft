@@ -5,7 +5,7 @@ use gpui_platform_web::{CanvasFontFallback, WebBackendPreference, WebPlatform, i
 use loft_client::{Command, Handle, Stage};
 use loft_ui::{Assets, Host, Notifications, set_notifications};
 
-use crate::{client, host};
+use crate::{calls, client, host};
 
 thread_local! {
     /// The browser owns the event loop, so the app must live as long as the page.
@@ -44,6 +44,7 @@ pub fn start() {
                 }),
                 notifications: notifications(&host::text("notifications").unwrap_or_default()),
                 turn_on_notifications: Some(Rc::new(move |cx| turn_on(push.clone(), cx))),
+                calls: host::flag("canCall").then(|| Rc::new(calls::act) as Rc<_>),
                 share: host::flag("canShare").then(|| {
                     Rc::new(|link: &str| {
                         host::call("share", link);
@@ -91,6 +92,7 @@ pub fn start() {
                             log::error!("could not open the link: {error:#}");
                         }
                     });
+                    calls::connect(&handle, cx);
                     let wake = handle.clone();
                     host::listen("wake", move |_| wake.send(Command::Wake));
                     when_ready(handle, cx);

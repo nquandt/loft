@@ -45,6 +45,7 @@ pub async fn run(
     loop {
         tokio::select! {
             incoming = hub.next() => match incoming.ok_or("the network stopped")? {
+                Incoming::Voice(..) => {}
                 Incoming::Connected(peer) => attic.connected(peer),
                 Incoming::Disconnected(device) => attic.disconnected(device),
                 Incoming::Message(device, message) => attic.message(device, message, now_ms()),

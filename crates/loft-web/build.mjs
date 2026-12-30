@@ -131,10 +131,15 @@ async function build() {
   const [glue, code, worker] = [seal('loft.js'), seal('loft_bg.wasm'), seal('worker_bg.wasm')];
   change('host.js', [["'./loft.js'", `'./${glue}'`], ["'loft_bg.wasm'", `'${code}'`]]);
   // The day is for people, the rest names the content. Any change makes a new version.
-  const parts = ['host.js', 'update.js', 'index.html', 'sw.js', 'manifest.webmanifest', 'icon-180.png', 'icon-192.png'];
+  const parts = ['host.js', 'update.js', 'call.js', 'relay-audio.js', 'worklet.js', 'index.html', 'sw.js', 'manifest.webmanifest', 'icon-180.png', 'icon-192.png'];
   const version = `${new Date().toISOString().slice(0, 10)}-${hash([glue, code, worker, process.env.ORIGIN, ...parts.map((name) => hash(readFileSync(join(fresh, name))))].join()).slice(0, 6)}`;
   const update = seal('update.js');
-  change('host.js', [["'./update.js'", `'./${update}'`], ['__VERSION__', version]]);
+  const worklet = seal('worklet.js');
+  change('relay-audio.js', [["'worklet.js'", `'${worklet}'`]]);
+  const relayAudio = seal('relay-audio.js');
+  change('call.js', [["'./relay-audio.js'", `'./${relayAudio}'`]]);
+  const call = seal('call.js');
+  change('host.js', [["'./call.js'", `'./${call}'`], ["'./update.js'", `'./${update}'`], ['__VERSION__', version]]);
   write('version.json', JSON.stringify({ version }));
   const host = seal('host.js');
   change('index.html', [['src="host.js"', `src="${host}"`]]);
@@ -145,14 +150,14 @@ async function build() {
     for (const icon of manifest.icons) icon.src = absolute(icon.src);
     change('index.html', [['href="manifest.webmanifest"', `href="data:application/manifest+json,${encodeURIComponent(JSON.stringify(manifest))}"`]]);
   }
-  const files = [glue, code, host, update, worker, 'icon-180.png', 'icon-192.png'].map((name) => `/${name}`);
+  const files = [glue, code, host, update, call, relayAudio, worklet, worker, 'icon-180.png', 'icon-192.png'].map((name) => `/${name}`);
   change('sw.js', [["['__FILES__']", JSON.stringify(files)], ["'__WORKER__'", `'/${worker}'`], ["'__WORKER__'", `'/${worker}'`]]);
   write('sw.js', `${read('sw.js')}\n${read('worker.js')}`);
   rmSync(join(fresh, 'worker.js'));
   change('sw.js', [['__VERSION__', version]]);
   // For hosts of static files that read this file, such as Cloudflare Pages.
   write('_headers', ['/*', ...Object.entries(HEADERS).map(([name, value]) => `  ${name}: ${value}`),
-    ...[glue, code, host, update, worker, 'sw.js', 'version.json'].flatMap((name) => [`/${name}`, `  cache-control: ${cacheFor(name)}`]), ''].join('\n'));
+    ...[glue, code, host, update, call, relayAudio, worklet, worker, 'sw.js', 'version.json'].flatMap((name) => [`/${name}`, `  cache-control: ${cacheFor(name)}`]), ''].join('\n'));
 
   for (const name of readdirSync(fresh).filter((n) => /\.(wasm|js|html)$/.test(n))) {
     const data = readFileSync(join(fresh, name));

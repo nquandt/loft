@@ -56,6 +56,12 @@ fn one_of_each() -> Vec<Message> {
         })),
         Message::SharePeers { peers: vec![peer(1), peer(2)] },
         Message::ShareAttics { attics: vec![peer(1).connection_key] },
+        Message::Call { call: [8; 16], signal: CallSignal::Ring },
+        Message::Call { call: [8; 16], signal: CallSignal::Offer("v=0".into()) },
+        Message::Call { call: [8; 16], signal: CallSignal::Answer("v=0".into()) },
+        Message::Call { call: [8; 16], signal: CallSignal::Candidate("{}".into()) },
+        Message::Call { call: [8; 16], signal: CallSignal::Mic(false) },
+        Message::Call { call: [8; 16], signal: CallSignal::End("declined".into()) },
     ]
 }
 

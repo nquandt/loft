@@ -1,0 +1,112 @@
+<!doctype html>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width" />
+<title>Voice trial</title>
+<style>
+  body { font: 16px system-ui; max-width: 40rem; margin: 2rem auto; padding: 0 1rem; }
+  button { font: inherit; padding: 0.5rem 1rem; }
+</style>
+<h1>Voice trial</h1>
+<p>
+  <button id="microphone">Call with the microphone</button>
+  <button id="tone">Call with a test tone (silent)</button>
+  <button id="end">End</button>
+</p>
+<pre id="state">not connected</pre>
+<audio id="speaker" autoplay></audio>
+<script type="module">
+  const post = async (path, body) => {
+    const response = await fetch(path, { method: "POST", body });
+    if (!response.ok) throw new Error(await response.text());
+    return response.text();
+  };
+
+  const page = (window.page = { sent: [], heard: [], connection: null, probe: null });
+
+  // The sound that the page sends: `track`. What arrives goes to `play`.
+  async function connect(track, play, { desktopCalls = false, ...config } = {}) {
+    const started = performance.now();
+    const connection = (page.connection = new RTCPeerConnection(config));
+    connection.ontrack = ({ track }) => play(new MediaStream([track]));
+    connection.onconnectionstatechange = () => {
+      if (connection.connectionState === "connected") page.setup ??= performance.now() - started;
+      document.querySelector("#state").textContent = connection.connectionState;
+    };
+    const gathered = async () => {
+      while (connection.iceGatheringState !== "complete") {
+        await new Promise((done) => (connection.onicegatheringstatechange = done));
+      }
+      return connection.localDescription.sdp;
+    };
+    if (desktopCalls) {
+      await connection.setRemoteDescription({ type: "offer", sdp: await post("/call") });
+      connection.addTrack(track);
+      await connection.setLocalDescription();
+      await post("/answer", await gathered());
+    } else {
+      connection.addTrack(track);
+      await connection.setLocalDescription();
+      const sdp = await post("/offer", await gathered());
+      await connection.setRemoteDescription({ type: "answer", sdp });
+    }
+  }
+
+  page.tone = async (options) => {
+    const context = new AudioContext();
+    await context.resume();
+    await context.audioWorklet.addModule("/probe.js");
+    const probe = (page.probe = new AudioWorkletNode(context, "probe"));
+    probe.port.onmessage = ({ data }) => {
+      for (const [name, time] of Object.entries(data)) page[name].push(time);
+    };
+    const destination = context.createMediaStreamDestination();
+    probe.connect(destination);
+    // Browsers run only what leads to the speaker. This leads there with volume 0.
+    const silent = new GainNode(context, { gain: 0 });
+    probe.connect(silent).connect(context.destination);
+    await connect(
+      destination.stream.getAudioTracks()[0],
+      (stream) => {
+        // Chromium decodes only if an element has the stream too.
+        const speaker = document.querySelector("#speaker");
+        speaker.muted = true;
+        speaker.srcObject = stream;
+        context.createMediaStreamSource(stream).connect(probe);
+      },
+      options,
+    );
+  };
+
+  page.stats = async () => {
+    const all = [...(await page.connection.getStats()).values()];
+    const inbound = all.find((s) => s.type === "inbound-rtp");
+    const pair = all.find((s) => s.type === "candidate-pair" && s.nominated && s.state === "succeeded");
+    const kind = (id) => all.find((s) => s.id === id)?.candidateType;
+    return {
+      local: kind(pair?.localCandidateId),
+      remote: kind(pair?.remoteCandidateId),
+      lost: inbound.packetsLost / (inbound.packetsReceived + inbound.packetsLost),
+      concealed: inbound.concealedSamples / inbound.totalSamplesReceived,
+      buffered: (1000 * inbound.jitterBufferDelay) / inbound.jitterBufferEmittedCount,
+    };
+  };
+
+  const show = (error) => (document.querySelector("#state").textContent = String(error));
+  document.querySelector("#tone").onclick = () => page.tone(page.options).catch(show);
+  document.querySelector("#microphone").onclick = async () => {
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+      });
+      await connect(stream.getAudioTracks()[0], (sound) => {
+        document.querySelector("#speaker").srcObject = sound;
+      });
+    } catch (error) {
+      show(error);
+    }
+  };
+  document.querySelector("#end").onclick = async () => {
+    page.connection?.close();
+    await post("/end");
+  };
+</script>

@@ -8,7 +8,7 @@ use gpui::{
     WindowBounds, WindowOptions, px, size,
 };
 use loft_client::{Attic, Content, Delivery, Handle, InviteState, Stage};
-use loft_ui::{Host, Loft, testing};
+use loft_ui::{Call, CallAction, CallPhase, Host, Loft, testing};
 
 type Opened = Rc<RefCell<Option<(Entity<Loft>, AnyWindowHandle)>>>;
 
@@ -228,6 +228,40 @@ fn a_phone_shows_one_screen_at_a_time(cx: &mut TestAppContext) {
     assert_eq!(sam.message(0, 3).0, Content::Text("one\ntwo".into()));
     sam.tap("Back");
     sam.sees("row Kim");
+}
+
+#[gpui::test]
+fn calls_and_answers(cx: &mut TestAppContext) {
+    let mut kim = Person::new("talk", PHONE, cx);
+    kim.sees_no("Call");
+    let done: Rc<RefCell<Vec<CallAction>>> = Rc::default();
+    let log = done.clone();
+    kim.cx.update(|_, cx| {
+        cx.global_mut::<Host>().calls = Some(Rc::new(move |action| log.borrow_mut().push(action)));
+    });
+    kim.settle();
+    kim.tap("Call");
+    let Some(CallAction::Start(conversation)) = done.borrow_mut().pop() else { panic!() };
+    let show = |kim: &mut Person, phase, muted| {
+        let call =
+            Call { conversation, phase, route: None, muted, paused: false, they_are_muted: false };
+        kim.cx.update(|_, cx| loft_ui::set_call(Some(call), cx));
+        kim.settle();
+    };
+    show(&mut kim, CallPhase::Ringing, false);
+    kim.sees_no("Call");
+    kim.tap("Answer");
+    kim.tap("Decline");
+    show(&mut kim, CallPhase::Talking, false);
+    kim.tap("Mute");
+    show(&mut kim, CallPhase::Talking, true);
+    kim.tap("Unmute");
+    kim.tap("Hang up");
+    use CallAction::*;
+    assert_eq!(*done.borrow(), [Answer, HangUp, Mute(true), Mute(false), HangUp]);
+    show(&mut kim, CallPhase::Ended("no answer".into()), false);
+    kim.sees_no("Hang up");
+    kim.sees("Call");
 }
 
 #[gpui::test]

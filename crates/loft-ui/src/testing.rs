@@ -6,10 +6,13 @@ use std::{cell::RefCell, rc::Rc, sync::Arc, time::Duration};
 use gpui::{App, Context, Window};
 use loft_client::{
     Attic, Command, Content, Conversation, ConversationId, Delivery, Device, Handle, Invite,
-    InviteId, InviteState, Message, MessageId, Snapshot, Stage, channel,
+    InviteId, InviteState, Message, MessageId, Route, Snapshot, Stage, channel,
 };
 
-use crate::app::{Contact, Loft, Place};
+use crate::{
+    Call, CallPhase,
+    app::{Contact, Loft, Place},
+};
 
 /// Names for `--demo=` and `?demo=`. Any other name starts at the welcome screen.
 pub const SCENES: &[&str] = &[
@@ -22,6 +25,8 @@ pub const SCENES: &[&str] = &[
     "home",
     "talk",
     "states",
+    "ringing",
+    "calling",
     "new",
     "before",
     "link",
@@ -85,6 +90,21 @@ pub fn visit(loft: &mut Loft, scene: &str, window: &mut Window, cx: &mut Context
         "add-this" => return loft.start.jump(true, false),
         "check" => return loft.start.jump(false, true),
         "talk" | "states" => first_conversation.map(Place::Conversation),
+        "ringing" | "calling" => {
+            let calls = scene == "ringing";
+            crate::set_call(
+                first_conversation.map(|conversation| Call {
+                    conversation,
+                    phase: if calls { CallPhase::Ringing } else { CallPhase::Talking },
+                    route: (!calls).then_some(Route::Direct),
+                    muted: false,
+                    paused: false,
+                    they_are_muted: false,
+                }),
+                cx,
+            );
+            (!calls).then_some(first_conversation).flatten().map(Place::Conversation)
+        }
         "link" | "compare" | "asked" | "asked-words" | "ended" => first_invite.map(Place::Invite),
         "new" => Some(Place::New),
         "before" => return loft.contact(Contact::Invite, window, cx),
@@ -271,7 +291,7 @@ impl Fake {
             name: name.into(),
             unread: 0,
             here,
-            route: here.then_some(loft_client::Route::Direct),
+            route: here.then_some(Route::Direct),
             messages: Arc::new(messages),
         }));
     }
@@ -401,7 +421,11 @@ impl Fake {
             }
             Command::MarkRead(id) => self.change_id(id, |c| c.unread = 0),
             Command::DismissProblem => self.snapshot.problem = None,
-            Command::EnablePush { .. } | Command::Wake => {}
+            Command::EnablePush { .. }
+            | Command::Wake
+            | Command::Ring { .. }
+            | Command::CallSignal { .. }
+            | Command::Voice(_) => {}
         }
         Vec::new()
     }

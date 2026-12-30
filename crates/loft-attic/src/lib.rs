@@ -317,7 +317,8 @@ impl Attic {
             | Wire::Claimed { .. }
             | Wire::Receipts { .. }
             | Wire::SharePeers { .. }
-            | Wire::ShareAttics { .. } => {}
+            | Wire::ShareAttics { .. }
+            | Wire::Call { .. } => {}
         }
     }
 

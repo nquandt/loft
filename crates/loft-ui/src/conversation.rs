@@ -20,7 +20,7 @@ use gpui::{
 use loft_client::{Command, Content, Conversation, Delivery, Handle, Message, MessageId, Route};
 
 use crate::{
-    Host, parts,
+    CallAction, CallPhase, Host, parts,
     text::{clock, day, highlights, links, right_to_left, word_at},
     text_box::{self, BoxEvent, TextBox, Typing},
     theme::Theme,
@@ -434,6 +434,14 @@ impl ConversationView {
     fn header(&self, theme: Theme, cx: &mut Context<Self>) -> impl IntoElement {
         let touch = cx.global::<Host>().touch;
         let name = self.conversation.name.clone();
+        let host = cx.global::<Host>();
+        let busy =
+            host.call.as_ref().is_some_and(|call| !matches!(call.phase, CallPhase::Ended(_)));
+        let (here, id) = (self.conversation.here, self.conversation.id);
+        let call = host.calls.clone().filter(|_| here && !busy).map(|act| {
+            parts::icon_button("phone", "Call", theme, cx)
+                .on_click(move |_, _, _| act(CallAction::Start(id)))
+        });
         div()
             .flex()
             .flex_none()
@@ -483,6 +491,7 @@ impl ConversationView {
                             }),
                     ),
             )
+            .children(call)
     }
 
     fn composer_box(&self, theme: Theme, cx: &mut Context<Self>) -> impl IntoElement {
@@ -498,7 +507,7 @@ impl ConversationView {
             .items_center()
             .justify_center()
             .size(px(if touch { 44. } else { 32. }))
-            .rounded(px(if touch { 8. } else { 7. }))
+            .rounded(px(if touch { 22. } else { 7. }))
             .bg(if ready { theme.btn } else { theme.sel })
             .cursor_pointer()
             // Keep the focus, and so the phone's keyboard, in the box.
@@ -524,10 +533,12 @@ impl ConversationView {
             .child(
                 parts::field(&self.composer, if touch { 10. } else { 5. }, theme)
                     .debug_selector(|| "composer".into())
+                    // A phone's screen is round, so one line is a pill there.
+                    .when(touch, |d| d.rounded(px(27.)))
                     .items_end()
                     .gap(px(8.))
                     .p(px(4.))
-                    .pl(px(14.))
+                    .pl(px(if touch { 18. } else { 14. }))
                     .child(send),
             )
     }

@@ -1,0 +1,28 @@
+[package]
+name = "voice-engine"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[features]
+# Fake devices with test signals.
+testing = []
+
+[dependencies]
+anyhow = "1"
+cpal = "0.18.2"
+# Jitter buffer, concealment and time stretching. Without the default features it is a library only.
+neteq = { version = "1.0.4", default-features = false, features = ["ropus"] }
+# Opus. NetEq decodes with the same crate and the same version.
+ropus = "0.12"
+rtrb = "0.4.1"
+# Echo cancellation, noise suppression, gain, and conversion of sample rates.
+sonora = "0.3.0"
+tokio = { version = "1", default-features = false, features = ["sync"] }
+tracing = "0.1"
+
+[dev-dependencies]
+voice-engine = { path = ".", features = ["testing"] }
+fastrand = "2"
+hound = "3"
+tokio = { version = "1", features = ["rt", "time", "macros"] }

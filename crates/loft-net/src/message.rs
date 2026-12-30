@@ -66,10 +66,33 @@ pub enum Message {
     SharePeers {
         peers: Vec<Peer>,
     },
+    /// About one voice call. Nobody stores it. An attic has no part in calls.
+    Call {
+        call: CallId,
+        signal: CallSignal,
+    },
     /// The attics that the sender's person owns. They keep the rooms of that person.
     ShareAttics {
         attics: Vec<ConnectionKey>,
     },
+}
+
+/// The caller picks it at random.
+pub type CallId = [u8; 16];
+
+/// Whoever answers makes the offer, so nobody learns an address before that.
+#[derive(Clone, PartialEq, Eq)]
+pub enum CallSignal {
+    Ring,
+    /// SDP of WebRTC. The fingerprint in it is what makes the sound private.
+    Offer(String),
+    Answer(String),
+    /// An ICE candidate as JSON, in the form of the browsers.
+    Candidate(String),
+    /// Whether the sender's voice is on.
+    Mic(bool),
+    /// The reason, such as "declined".
+    End(String),
 }
 
 /// Who knows the address may read the mailbox and append to it.
@@ -105,6 +128,12 @@ mod kind {
     pub const PUSH_SUBSCRIPTION: u16 = 16;
     pub const SHARE_PEERS: u16 = 20;
     pub const SHARE_ATTICS: u16 = 21;
+    pub const CALL_RING: u16 = 30;
+    pub const CALL_OFFER: u16 = 31;
+    pub const CALL_ANSWER: u16 = 32;
+    pub const CALL_CANDIDATE: u16 = 33;
+    pub const CALL_MIC: u16 = 34;
+    pub const CALL_END: u16 = 35;
 }
 
 /// Known kind, but the fields do not decode.
@@ -159,6 +188,14 @@ impl Message {
             Self::PushSubscription(subscription) => fields(kind::PUSH_SUBSCRIPTION, subscription),
             Self::SharePeers { peers } => fields(kind::SHARE_PEERS, peers),
             Self::ShareAttics { attics } => fields(kind::SHARE_ATTICS, attics),
+            Self::Call { call, signal } => match signal {
+                CallSignal::Ring => fields(kind::CALL_RING, call),
+                CallSignal::Offer(sdp) => fields(kind::CALL_OFFER, &(call, sdp)),
+                CallSignal::Answer(sdp) => fields(kind::CALL_ANSWER, &(call, sdp)),
+                CallSignal::Candidate(json) => fields(kind::CALL_CANDIDATE, &(call, json)),
+                CallSignal::Mic(on) => fields(kind::CALL_MIC, &(call, on)),
+                CallSignal::End(reason) => fields(kind::CALL_END, &(call, reason)),
+            },
         }?;
         (bytes.len() <= MAX_FRAME).then_some(bytes)
     }
@@ -167,6 +204,13 @@ impl Message {
     pub(crate) fn decode(bytes: &[u8]) -> Result<Option<Self>, Malformed> {
         fn fields<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, Malformed> {
             postcard::from_bytes(bytes).map_err(|_| Malformed)
+        }
+        fn call<T: DeserializeOwned>(
+            bytes: &[u8],
+            signal: impl FnOnce(T) -> CallSignal,
+        ) -> Result<Message, Malformed> {
+            let (call, field) = fields(bytes)?;
+            Ok(Message::Call { call, signal: signal(field) })
         }
         let (kind, rest) = postcard::take_from_bytes::<u16>(bytes).map_err(|_| Malformed)?;
         Ok(Some(match kind {
@@ -201,6 +245,12 @@ impl Message {
             kind::PUSH_SUBSCRIPTION => Self::PushSubscription(fields(rest)?),
             kind::SHARE_PEERS => Self::SharePeers { peers: fields(rest)? },
             kind::SHARE_ATTICS => Self::ShareAttics { attics: fields(rest)? },
+            kind::CALL_RING => Self::Call { call: fields(rest)?, signal: CallSignal::Ring },
+            kind::CALL_OFFER => call(rest, CallSignal::Offer)?,
+            kind::CALL_ANSWER => call(rest, CallSignal::Answer)?,
+            kind::CALL_CANDIDATE => call(rest, CallSignal::Candidate)?,
+            kind::CALL_MIC => call(rest, CallSignal::Mic)?,
+            kind::CALL_END => call(rest, CallSignal::End)?,
             _ => return Ok(None),
         }))
     }
@@ -215,4 +265,4 @@ macro_rules! hidden_debug {
         }
     )*};
 }
-hidden_debug!(MailboxAddress, ClaimSecret, PushSubscription);
+hidden_debug!(MailboxAddress, ClaimSecret, PushSubscription, CallSignal);

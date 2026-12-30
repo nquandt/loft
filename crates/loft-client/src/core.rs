@@ -21,6 +21,7 @@ use loft_people::{
 use loft_seal::{RoomKey, SealSecret};
 
 use crate::api::*;
+use crate::calls::Calls;
 use crate::room::{Own, Room};
 use crate::rows::{self, Adding, AskedRow, Attics, Hints, InvitedRow, Keys, Marks, Me};
 
@@ -28,6 +29,8 @@ use crate::rows::{self, Adding, AskedRow, Attics, Hints, InvitedRow, Keys, Marks
 pub struct Config {
     /// The web address in links, without a slash at the end.
     pub site: String,
+    /// This program can make voice calls.
+    pub calls: bool,
 }
 
 /// What the caller must do: first store `puts` and `deletes` as one step, then send.
@@ -37,11 +40,12 @@ pub struct Effects {
     pub puts: Vec<(Vec<u8>, Vec<u8>)>,
     pub deletes: Vec<Vec<u8>>,
     pub sends: Vec<(DeviceId, Wire)>,
+    pub calls: Vec<CallEvent>,
 }
 
-struct PeerState {
+pub(crate) struct PeerState {
     key: ConnectionKey,
-    person: Option<PersonId>,
+    pub(crate) person: Option<PersonId>,
     /// What the other side has or was sent, for each room that it asked for.
     sent: HashMap<RoomId, Have>,
     /// The last `Have` of the other side.
@@ -54,7 +58,8 @@ struct PeerState {
 }
 
 pub struct Core {
-    config: Config,
+    pub(crate) config: Config,
+    pub(crate) calls: Calls,
     keys: Keys,
     device: SecretKey,
     seal: SealSecret,
@@ -65,9 +70,9 @@ pub struct Core {
     attics: Attics,
     hints: Hints,
     /// Names from invites. They count until the person's own entry arrives.
-    card_names: BTreeMap<PersonId, String>,
+    pub(crate) card_names: BTreeMap<PersonId, String>,
     push: Option<PushSubscription>,
-    rooms: BTreeMap<RoomId, Room>,
+    pub(crate) rooms: BTreeMap<RoomId, Room>,
     invited: BTreeMap<[u8; 32], InvitedRow>,
     asked: BTreeMap<[u8; 32], AskedRow>,
     invite_states: BTreeMap<[u8; 32], InviteState>,
@@ -84,11 +89,11 @@ pub struct Core {
     /// Another history of this device exists.
     old_copy: bool,
     own_attics: Vec<ConnectionKey>,
-    peers: HashMap<DeviceId, PeerState>,
+    pub(crate) peers: HashMap<DeviceId, PeerState>,
     problem: Option<String>,
     now: u64,
     last_poll: u64,
-    out: Effects,
+    pub(crate) out: Effects,
     dirty: BTreeSet<RoomId>,
     shown: HashMap<RoomId, Arc<Conversation>>,
 }
@@ -157,6 +162,7 @@ impl Core {
             dirty: BTreeSet::new(),
             shown: HashMap::new(),
             config,
+            calls: Calls::default(),
         };
         if core.adding.is_some() {
             core.adding_since = Some(now_ms);
@@ -318,8 +324,10 @@ impl Core {
                 }
                 self.push = Some(push);
             }
-            // `run` does it, because the keys of the network change as well.
-            Command::StartOver => {}
+            Command::Ring { conversation, call } => self.ring(RoomId(conversation.0), call),
+            Command::CallSignal { call, signal } => self.call_signal(call, signal),
+            // `run` does these: the keys of the network change, and voice is in a hurry.
+            Command::StartOver | Command::Voice(_) => {}
             Command::DismissProblem => self.problem = None,
             Command::Wake => self.poll(),
         }
@@ -855,7 +863,7 @@ impl Core {
         }
     }
 
-    fn is_attic(&self, device: DeviceId) -> bool {
+    pub(crate) fn is_attic(&self, device: DeviceId) -> bool {
         self.peers.get(&device).is_some_and(|p| self.attics.known.contains(&p.key))
     }
 
@@ -876,7 +884,7 @@ impl Core {
         self.peers.keys().copied().filter(|device| self.is_attic(*device)).collect()
     }
 
-    fn send(&mut self, to: DeviceId, message: Wire) {
+    pub(crate) fn send(&mut self, to: DeviceId, message: Wire) {
         self.out.sends.push((to, message));
     }
 
@@ -1052,6 +1060,7 @@ impl Core {
                 self.send(from, Wire::MailboxAppended { address, stored });
             }
             Wire::MailboxRead { address, from: start } => self.show_mailbox(from, address, start),
+            Wire::Call { call, signal } => return self.called(from, call, signal),
             // Only an attic answers these.
             Wire::Claim { .. } | Wire::PushSubscription(_) => {}
         }

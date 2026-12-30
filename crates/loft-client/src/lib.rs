@@ -1,6 +1,7 @@
 //! The one door between the interface and the rest of loft: `Command` in, `Snapshot` out.
 
 mod api;
+mod calls;
 mod core;
 mod push;
 mod room;

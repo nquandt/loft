@@ -11,7 +11,7 @@ const SITE: Option<&str> = option_env!("LOFT_SITE");
 /// Only the tab that holds the lock may call this. `relay` is for tests on one computer.
 pub fn start(relay: Option<String>) -> Handle {
     let (handle, worker) = channel();
-    let config = Config { site: SITE.unwrap_or("https://loft.femur.dev").into() };
+    let config = Config { site: SITE.unwrap_or("https://loft.femur.dev").into(), calls: true };
     let relays = relay.map_or(Relays::Public, |url| Relays::Custom(vec![url]));
     wasm_bindgen_futures::spawn_local(async move {
         if let Err(why) = loft_client::run(|| Store::open("loft"), config, relays, worker).await {
