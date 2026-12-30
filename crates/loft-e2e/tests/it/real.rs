@@ -153,7 +153,12 @@ async fn whole_life(name: &str, relays: Relays) {
     std::fs::create_dir_all(&folder).unwrap();
 
     let (link, claim) = tokio::sync::oneshot::channel();
-    let options = Options { site: "https://loft.example".into(), relays: relays.clone() };
+    let attic_files = Arc::new(store(&folder, "attic-files").await.unwrap());
+    let options = Options {
+        site: "https://loft.example".into(),
+        relays: relays.clone(),
+        files: Some((attic_files, 50_000_000)),
+    };
     let attic_store = store(&folder, "attic").await.unwrap();
     let attic = tokio::spawn(loft_attic::run(attic_store, options, |attic| {
         link.send(attic.claim_link("https://loft.example").unwrap()).unwrap();
@@ -205,16 +210,28 @@ async fn whole_life(name: &str, relays: Relays) {
     sam.stop().await;
     kim.say("read this later").await;
     kim.sees_last(Delivery::InAttic).await;
+    let small = vec![9; 900_000];
+    kim.attach("small.pdf", &small).await;
+    // The attic has it when nothing is left to say about its way.
+    kim.until("the file in the attic", |s| {
+        s.conversations.first()?.messages.iter().find_map(|m| match &m.content {
+            Content::File(file) if file.name == "small.pdf" => file.out.is_none().then_some(()),
+            _ => None,
+        })
+    })
+    .await;
     kim.stop().await;
     let mut sam = App::start(&folder, "sam", &relays);
     sam.reads("read this later").await;
+    let read = sam.file("small.pdf").await;
+    assert!(read == small);
     sam.say("I did").await;
     sam.sees_last(Delivery::InAttic).await;
     let mut kim = App::start(&folder, "kim", &relays);
     kim.reads("I did").await;
     sam.sees_last(Delivery::Delivered).await;
     let count = |s: Arc<Snapshot>| s.conversations[0].messages.len();
-    assert_eq!((count(kim.handle.snapshot()), count(sam.handle.snapshot())), (5, 5));
+    assert_eq!((count(kim.handle.snapshot()), count(sam.handle.snapshot())), (6, 6));
 
     // Nothing readable is on any disk.
     for file in std::fs::read_dir(&folder).unwrap() {

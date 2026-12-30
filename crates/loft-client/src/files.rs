@@ -40,6 +40,8 @@ pub(crate) struct Files {
     imports: VecDeque<Outgoing>,
     /// How much of a file another device has asked for, in percent, and when.
     serving: HashMap<(FileId, DeviceId), (u8, u64)>,
+    /// Files of deleted messages. The log tells them again at each start.
+    gone: HashSet<FileId>,
     /// The device that sent the message does not have these any more.
     lost: HashSet<FileId>,
     /// The disk is full. Nothing more is fetched until the person tries again.
@@ -195,22 +197,14 @@ impl Core {
         self.files.known.remove(&file);
         self.files.pulls.stop(file);
         self.drop_chunks(file);
-        let near = self.near(room);
-        let attics: Vec<_> = near.into_iter().filter(|device| self.is_attic(*device)).collect();
-        for attic in attics {
-            self.send(attic, Wire::FileForget { room, files: vec![file] });
+        self.files.gone.insert(file);
+        if self.files.rows.remove(&file).is_some() {
+            self.out.deletes.push(rows::key(rows::FILE, &file.0));
         }
-        // An attic that is away now must hear of it later. All others learn it from the log.
-        if let Some(row) = self.files.rows.get_mut(&file) {
-            if let Some(room) = self.rooms.get(&room) {
-                row.holders.retain(|device| room.members.person_of(*device).is_none());
-            }
-            if row.holders.is_empty() {
-                self.files.rows.remove(&file);
-                self.out.deletes.push(rows::key(rows::FILE, &file.0));
-            } else if row.deleted.is_none() {
-                row.deleted = Some(room);
-                self.save_file_row(file);
+        // An attic that is away now hears of it when it says that it has the file.
+        for device in self.near(room) {
+            if self.is_attic(device) {
+                self.send(device, Wire::FileForget { room, files: vec![file] });
             }
         }
     }
@@ -375,6 +369,10 @@ impl Core {
             return;
         }
         for file in files {
+            if self.files.gone.contains(&file) {
+                self.send(from, Wire::FileForget { room, files: vec![file] });
+                continue;
+            }
             // Also before the message is here: that can take a moment.
             if let Some(peer) = self.peers.get_mut(&from).filter(|p| p.has_files.len() < MAX_CLAIMS)
             {
@@ -398,6 +396,9 @@ impl Core {
         let known = self.files.known.get(&file).filter(|known| known.room == room);
         let here = self.files.stored.get(&file).is_some_and(|have| have.contains(&chunk));
         let Some(known) = known.filter(|_| here) else {
+            if self.files.gone.contains(&file) {
+                self.send(from, Wire::FileForget { room, files: vec![file] });
+            }
             return self.send(from, Wire::FileMissing { room, file, why: Missing::NotHere });
         };
         if !self.may_pass(known.info.size, from) {
@@ -443,18 +444,7 @@ impl Core {
     fn file_missing(&mut self, from: DeviceId, file: FileId, why: Missing) {
         let wait = if why == Missing::NotHere { AWAY_MS } else { NO_WAY_MS };
         self.files.pulls.refused(from, file, self.now + wait);
-        let Some(known) = self.files.known.get(&file) else {
-            // An attic confirms that it forgot a deleted file.
-            if let Some(row) = self.files.rows.get_mut(&file)
-                && row.holders.remove(&from)
-            {
-                if row.holders.is_empty() {
-                    self.files.rows.remove(&file);
-                }
-                self.save_file_row(file);
-            }
-            return;
-        };
+        let Some(known) = self.files.known.get(&file) else { return };
         let room = known.room;
         if why == Missing::NotHere {
             let author = self.rooms.get(&room).and_then(|r| r.place(known.message));
@@ -477,11 +467,6 @@ impl Core {
         let (Some(room), Some(peer)) = (self.rooms.get(&id), self.peers.get(&to)) else { return };
         let Some(has) = peer.has.get(&id) else { return };
         let attic = self.is_attic(to);
-        let mut deleted = Vec::new();
-        if attic {
-            let gone = |row: &FileRow| row.deleted == Some(id) && row.holders.contains(&to);
-            deleted.extend(self.files.rows.iter().filter(|(_, r)| gone(r)).map(|(file, _)| *file));
-        }
         let new = |file: &FileId, known: &Known| {
             known.mine
                 && known.room == id
@@ -503,9 +488,6 @@ impl Core {
         }
         if !files.is_empty() {
             self.send(to, Wire::FileOffer { room: id, files });
-        }
-        if !deleted.is_empty() {
-            self.send(to, Wire::FileForget { room: id, files: deleted });
         }
     }
 

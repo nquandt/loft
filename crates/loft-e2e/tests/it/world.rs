@@ -25,6 +25,8 @@ pub struct World {
     pub clients: Vec<Client>,
     pub attic: Attic,
     pub attic_disk: Disk,
+    pub attic_files: Disk,
+    pub attic_limit: u64,
     pub attic_on: bool,
     pub pushes: Vec<Push>,
     /// What the programs were told about calls.
@@ -63,6 +65,8 @@ impl World {
             clients: Vec::new(),
             attic: Attic::load(vec![]),
             attic_disk: Disk::new(),
+            attic_files: Disk::new(),
+            attic_limit: 100_000_000,
             attic_on: true,
             pushes: vec![],
             calls: vec![],
@@ -73,6 +77,7 @@ impl World {
             wire: VecDeque::new(),
             sent: 0,
         };
+        world.attic.load_files(&[], vec![], world.attic_limit);
         for _ in 0..clients {
             world.add_client();
         }
@@ -122,7 +127,15 @@ impl World {
             store(&mut self.clients[i].files, vec![], out.file_deletes);
         }
         let out = self.attic.take_effects();
+        store(&mut self.attic_files, out.file_puts, vec![]);
         store(&mut self.attic_disk, out.puts, out.deletes);
+        for send in out.file_sends {
+            let (file, chunk) = (send.file, send.chunk);
+            let data = self.attic_files.get(&chunk_key(file, chunk)).expect("a chunk").clone();
+            let to = self.index(send.to);
+            self.post(ATTIC, to, Message::FileChunk { file, chunk, data });
+        }
+        store(&mut self.attic_files, vec![], out.file_deletes);
         self.pushes.extend(out.pushes);
         for (to, message) in out.sends {
             let to = self.index(to);
@@ -227,6 +240,8 @@ impl World {
     pub fn attic_on(&mut self) {
         self.cut(ATTIC);
         self.attic = Attic::load(rows(&self.attic_disk));
+        let keys = self.attic_files.keys().cloned().collect();
+        self.attic.load_files(&rows(&self.attic_disk), keys, self.attic_limit);
         self.attic_on = true;
     }
 
@@ -338,7 +353,11 @@ impl World {
         self.links.push((i, j));
         for (a, b) in [(i, j), (j, i)] {
             let peer = self.peer(b);
-            self.clients[a].core.connected(peer, self.now);
+            if a == ATTIC {
+                self.attic.connected(peer);
+            } else {
+                self.clients[a].core.connected(peer, self.now);
+            }
         }
         self.settle();
     }

@@ -1,8 +1,10 @@
 //! The attic: an always-on peer that keeps logs which it cannot read. Plain logic, like the
 //! client's core: the caller carries out the `Effects`.
 
+mod files;
 mod run;
 
+pub use files::FileSend;
 pub use run::{Options, run};
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -41,7 +43,8 @@ const WINDOW: usize = 4 * 1024 * 1024;
 /// the places of the people who live here.
 const MAX_STRANGERS: usize = 64;
 
-/// First store `puts` and `deletes` as one step, then send.
+/// First store `file_puts` in the file store, then `puts` and `deletes` as one step, then remove
+/// `file_deletes`, then send.
 #[derive(Debug, Default)]
 pub struct Effects {
     pub puts: Vec<(Vec<u8>, Vec<u8>)>,
@@ -50,6 +53,10 @@ pub struct Effects {
     pub pushes: Vec<Push>,
     /// Connections to close.
     pub drops: Vec<DeviceId>,
+    pub file_puts: Vec<(Vec<u8>, Vec<u8>)>,
+    pub file_deletes: Vec<Vec<u8>>,
+    /// Chunks to read and to send.
+    pub file_sends: Vec<FileSend>,
 }
 
 #[derive(Clone, Debug)]
@@ -117,6 +124,7 @@ pub struct Attic {
     subscriptions: BTreeMap<DeviceId, PushSubscription>,
     peers: HashMap<DeviceId, PeerState>,
     pending: Vec<Pending>,
+    files: files::Files,
     connections: u64,
     now: u64,
     last_sweep: u64,
@@ -165,6 +173,7 @@ impl Attic {
             subscriptions: BTreeMap::new(),
             peers: HashMap::new(),
             pending: Vec::new(),
+            files: files::Files::default(),
             connections: 0,
             now: 0,
             last_sweep: 0,
@@ -250,6 +259,7 @@ impl Attic {
 
     pub fn disconnected(&mut self, device: DeviceId) {
         self.peers.remove(&device);
+        self.files_disconnected(device);
     }
 
     /// The push service said that this subscription has ended.
@@ -266,6 +276,7 @@ impl Attic {
             self.last_sweep = now_ms;
             self.sweep();
         }
+        self.ask_for_chunks();
         let (due, later) =
             std::mem::take(&mut self.pending).into_iter().partition(|p| p.due <= now_ms);
         self.pending = later;
@@ -319,12 +330,12 @@ impl Attic {
             | Wire::SharePeers { .. }
             | Wire::ShareAttics { .. }
             | Wire::Call { .. }
-            | Wire::FileOffer { .. }
-            | Wire::FileHave { .. }
+            | Wire::FileHave { .. } => {}
+            message @ (Wire::FileOffer { .. }
             | Wire::FileWant { .. }
             | Wire::FileChunk { .. }
             | Wire::FileMissing { .. }
-            | Wire::FileForget { .. } => {}
+            | Wire::FileForget { .. }) => self.file_message(from, message),
         }
     }
 
@@ -483,6 +494,9 @@ impl Attic {
         peer.sent.entry(id).or_default().merge(&have);
         let before = peer.has.insert(id, have.clone());
         self.send_missing(from, id);
+        if before.is_none() {
+            self.show_files(from, id);
+        }
         // The first question always gets an answer: without it the other side sends nothing.
         if before.as_ref().is_none_or(|before| *before != have && mine.lacks(&have)) {
             self.send(from, Wire::Have { rooms: vec![(id, mine)] });

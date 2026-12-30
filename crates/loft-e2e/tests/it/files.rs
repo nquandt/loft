@@ -2,7 +2,7 @@ use loft_client::{Command, Delivery, File, FileOut, FileState, SendingId};
 use loft_data::{CHUNK, FileId};
 use loft_net::{Message, Missing, Route};
 
-use crate::world::World;
+use crate::world::{ATTIC, World};
 use crate::{friends, text};
 
 /// Bytes that look like no known photo.
@@ -314,6 +314,90 @@ fn a_file_that_the_sender_lost_is_gone() {
     assert_eq!(only(&mut w, 1).state, FileState::Gone);
 }
 
+#[test]
+fn the_attic_keeps_small_files_for_someone_who_is_away() {
+    let mut w = friends();
+    let photo = some(CHUNK * 5 + 9);
+    w.off(1);
+    w.attach(0, "a.jpg", true, &photo);
+    w.attach(0, "film.mp4", false, &some(5 * 1024 * 1024 + 1));
+    w.run(3);
+    assert_eq!(w.files(0)[0].1.out, None, "the attic has it");
+    assert_eq!(w.files(0)[1].1.out, Some(FileOut::WhenBothHere));
+    assert_eq!(w.attic_files.len(), 6);
+    w.off(0);
+    w.on(1);
+    w.run(3);
+    let files = w.files(1);
+    assert!(w.bytes(1, files[0].0).unwrap() == photo);
+    w.get(1, files[1].0);
+    w.run(3);
+    assert_eq!(w.files(1)[1].1.state, FileState::Waiting);
+    // Nothing that is readable is there.
+    let part = &photo[..64];
+    assert!(!w.attic_files.values().any(|c| c.windows(64).any(|w| w == part)));
+
+    // Kim deletes it while the attic is away.
+    w.off(1);
+    w.attic_off();
+    w.on(0);
+    let (conversation, message) = (w.talk(0).id, files[0].0);
+    w.tell(0, Command::Delete { conversation, message });
+    assert_eq!(w.attic_files.len(), 6);
+    w.on(0);
+    w.attic_on();
+    w.run(2);
+    assert!(w.attic_files.is_empty());
+    assert!(!w.attic_disk.keys().any(|key| key.starts_with(b"f/")));
+    assert_eq!(w.clients[0].disk.keys().filter(|key| key.starts_with(b"f/")).count(), 0);
+}
+
+#[test]
+fn the_attic_stays_within_its_limit_and_takes_nothing_from_strangers() {
+    let mut w = friends();
+    w.attic_limit = CHUNK as u64 * 3;
+    w.attic_on();
+    w.off(1);
+    for (at, name) in ["1", "2", "3"].iter().enumerate() {
+        w.now += 1000;
+        w.attach(0, name, true, &some(CHUNK * 2 + at));
+        w.run(2);
+    }
+    assert_eq!(w.attic_files.len(), 3, "only the newest one fits");
+    w.off(0);
+    w.on(1);
+    w.run(3);
+    let states: Vec<_> = w.files(1).iter().map(|(_, file)| file.state).collect();
+    assert_eq!(states, [FileState::Waiting, FileState::Waiting, FileState::Here]);
+
+    let stranger = w.add_client();
+    w.create(stranger, "Eve");
+    w.join(stranger, ATTIC);
+    let eve = w.peer(stranger).device;
+    let (room, file) = (loft_data::RoomId(w.talk(1).id.0), FileId([7; 32]));
+    let kept = FileId(w.attic_files.keys().next().unwrap()[..32].try_into().unwrap());
+    for message in [
+        Message::FileOffer { room, files: vec![(file, 10)] },
+        Message::FileChunk { file, chunk: 0, data: vec![0; 26] },
+        Message::FileWant { room, file: kept, chunk: 0 },
+        Message::FileForget { room, files: vec![kept] },
+    ] {
+        w.attic.message(eve, message, w.now);
+    }
+    let out = w.attic.take_effects();
+    assert!(out.sends.is_empty() && out.file_sends.is_empty());
+    assert!(out.file_puts.is_empty() && out.file_deletes.is_empty() && out.puts.is_empty());
+
+    // A friend cannot delete or replace what the other one sent, or send more than promised.
+    let sam = w.peer(1).device;
+    w.attic.message(sam, Message::FileForget { room, files: vec![kept] }, w.now);
+    w.attic.message(sam, Message::FileOffer { room, files: vec![(file, u64::MAX)] }, w.now);
+    w.attic.message(sam, Message::FileOffer { room, files: vec![(file, 10)] }, w.now);
+    w.attic.message(sam, Message::FileChunk { file, chunk: 0, data: vec![0; 999] }, w.now);
+    let out = w.attic.take_effects();
+    assert!(out.file_puts.is_empty() && out.file_deletes.is_empty());
+}
+
 /// Files, deletions, breaks and changing paths in every order. In the end all are where they
 /// should be, and no byte is left of what was deleted.
 #[test]
@@ -384,6 +468,7 @@ fn chaos_with_files() {
         for i in [0, 1] {
             assert_eq!(w.files(i).len(), ids.len(), "seed {seed}");
             assert_eq!(w.clients[i].files.len(), chunks, "seed {seed}, client {i}");
+            assert_eq!(w.attic_files.len(), chunks, "seed {seed}, attic");
             assert!(w.files(i).iter().all(|(_, f)| f.out.is_none()), "seed {seed}, client {i}");
         }
     }

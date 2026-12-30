@@ -112,8 +112,6 @@ pub struct FileRow {
     pub wish: Wish,
     /// Devices and attics that said that they have the whole file.
     pub holders: BTreeSet<DeviceId>,
-    /// Its message is deleted, but an attic still has to hear of it.
-    pub deleted: Option<RoomId>,
 }
 
 /// What the person said about fetching a file.
