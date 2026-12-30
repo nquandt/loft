@@ -17,7 +17,7 @@ use gpui::{
     StyledText, Subscription, Task, TextLayout, TouchPhase, Window, anchored, canvas, deferred,
     div, list, point, prelude::*, px,
 };
-use loft_client::{Command, Content, Conversation, Delivery, Handle, Message, MessageId};
+use loft_client::{Command, Content, Conversation, Delivery, Handle, Message, MessageId, Route};
 
 use crate::{
     Host, parts,
@@ -471,10 +471,11 @@ impl ConversationView {
                             .text_size(px(if touch { 13. } else { 12. }))
                             .line_height(px(18.))
                             .text_color(theme.low)
-                            .child(if self.conversation.here {
-                                "Here now"
-                            } else {
-                                "Not here now"
+                            .child(match (self.conversation.here, self.conversation.route) {
+                                (false, _) => "Not here now",
+                                (true, None) => "Here now",
+                                (true, Some(Route::Direct)) => "Here now · Direct",
+                                (true, Some(Route::Relay)) => "Here now · Relay",
                             }),
                     ),
             )

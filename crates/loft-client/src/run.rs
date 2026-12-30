@@ -116,7 +116,10 @@ where
                     handle(&mut core, incoming);
                 }
             }
-            _ = clock.tick() => core.tick(now_ms()),
+            _ = clock.tick() => {
+                core.routes(hub.routes());
+                core.tick(now_ms());
+            }
         }
         settle(open, &mut store, &mut core, Some(&hub), worker).await?;
         let now_wanted = core.wanted();

@@ -29,12 +29,7 @@ const GUEST: &[u8] = b"g/";
 
 const MAX_BLOB: usize = 16 * 1024;
 const MAX_BLOBS: usize = 64;
-/// Strangers may keep a little here, because a person can set up several devices before meeting
-/// the owner. Beyond these limits the oldest goes, so that nobody can block the others.
-const MAX_STRANGE_BOXES: usize = 2000;
-const MAX_GUESTS: usize = 200;
-const MAX_GUEST_ROOM: usize = 256 * 1024;
-/// One day longer than an invite lives.
+/// Earlier versions let strangers keep a little here. What is left of that ends after 8 days.
 const STRANGE_LIFE_MS: u64 = 8 * 24 * 60 * 60 * 1000;
 const SWEEP_MS: u64 = 10 * 60 * 1000;
 const MAX_WAITING_ROOMS: usize = 1000;
@@ -42,7 +37,7 @@ const MAX_WAITING_ROOMS: usize = 1000;
 const CONFIRM_MS: u64 = 5000;
 /// Entries on their way to one device, in bytes for each room.
 const WINDOW: usize = 4 * 1024 * 1024;
-/// Strangers may connect, because that is how a new person answers an invite. They must not take
+/// Strangers may connect: a new device of the owner is one until it has the 24 words. They must not take
 /// the places of the people who live here.
 const MAX_STRANGERS: usize = 64;
 
@@ -117,7 +112,7 @@ pub struct Attic {
     owner: Option<PersonId>,
     rooms: BTreeMap<RoomId, Room>,
     mail: BTreeMap<[u8; 32], PostBox>,
-    /// People who are not friends of the owner yet but keep their own room here, and since when.
+    /// From an earlier version: strangers with a room here, and since when.
     guests: BTreeMap<PersonId, u64>,
     subscriptions: BTreeMap<DeviceId, PushSubscription>,
     peers: HashMap<DeviceId, PeerState>,
@@ -352,21 +347,6 @@ impl Attic {
         }
     }
 
-    /// Lets someone who is not a friend yet keep their own room here for some days.
-    fn host(&mut self, person: PersonId) {
-        if self.is_friend(person) || self.guests.contains_key(&person) {
-            return;
-        }
-        if self.guests.len() >= MAX_GUESTS
-            && let Some(oldest) =
-                self.guests.iter().min_by_key(|(_, since)| **since).map(|(p, _)| *p)
-        {
-            self.end_guest(oldest);
-        }
-        self.guests.insert(person, self.now);
-        self.out.puts.push(([GUEST, &person.0].concat(), encode(&self.now)));
-    }
-
     /// Removes a guest, and their room if they did not become a friend.
     fn end_guest(&mut self, person: PersonId) {
         self.guests.remove(&person);
@@ -434,8 +414,10 @@ impl Attic {
 
     /// Tells a device about all rooms of its person. That also asks for what is missing here.
     fn offer_all(&mut self, device: DeviceId, person: PersonId) {
+        if !self.is_friend(person) {
+            return;
+        }
         self.keep_push(device);
-        self.host(person);
         let own = RoomId::own(person);
         self.rooms.entry(own).or_insert_with(|| Room::new(own));
         let mut rooms = Vec::new();
@@ -527,19 +509,13 @@ impl Attic {
 
     fn entries(&mut self, from: DeviceId, id: RoomId, entries: Vec<SignedEntry>, now_ms: u64) {
         let owner = self.owner;
-        let friendly = self.is_friendly(from);
+        if !self.is_friendly(from) {
+            return;
+        }
         let Some(person) = self.peers.get(&from).and_then(|p| p.person) else { return };
         let Some(room) = self.rooms.get_mut(&id) else { return };
         let was_empty = room.is_empty();
         if !was_empty && !room.members.contains(person) {
-            return;
-        }
-        let size =
-            |all: &mut dyn Iterator<Item = &SignedEntry>| all.map(SignedEntry::size).sum::<usize>();
-        if !friendly
-            && size(&mut room.log.entries().iter().map(Entry::signed)) + size(&mut entries.iter())
-                > MAX_GUEST_ROOM
-        {
             return;
         }
         let before = room.log.entries().len();
@@ -656,43 +632,23 @@ impl Attic {
         }
     }
 
-    /// Finds or makes the box. Boxes that a friend uses are kept.
-    fn open_box(
-        &mut self,
-        device: DeviceId,
-        address: [u8; 32],
-        make: bool,
-    ) -> Option<&mut PostBox> {
+    /// Only the owner and friends make boxes. A stranger who knows the address can read: a new
+    /// device of a person, which has the 24 words but is not in the device list yet.
+    fn open_box(&mut self, device: DeviceId, address: [u8; 32]) -> Option<&mut PostBox> {
         let friendly = self.is_friendly(device);
-        if !self.mail.contains_key(&address) {
-            if !make && !friendly {
-                return None;
-            }
-            let strange = self.mail.iter().filter(|(_, b)| !b.about.kept);
-            if !friendly
-                && strange.clone().count() >= MAX_STRANGE_BOXES
-                && let Some(oldest) =
-                    strange.min_by_key(|(_, b)| b.about.made_at_ms).map(|(a, _)| *a)
-            {
-                self.end_box(oldest);
-            }
-            let about = BoxInfo { made_at_ms: self.now, kept: friendly };
-            self.mail.insert(address, PostBox { about, blobs: Vec::new() });
-            self.out.puts.push(([BOX, &address].concat(), encode(&about)));
-        }
-        let found = self.mail.get_mut(&address)?;
-        if friendly && !found.about.kept {
-            found.about.kept = true;
+        if friendly && self.mail.get(&address).is_none_or(|found| !found.about.kept) {
+            let found = self.mail.entry(address).or_default();
+            found.about = BoxInfo { made_at_ms: self.now, kept: true };
             self.out.puts.push(([BOX, &address].concat(), encode(&found.about)));
         }
-        Some(found)
+        self.mail.get_mut(&address)
     }
 
     fn append(&mut self, from: DeviceId, address: [u8; 32], blob: Vec<u8>) -> bool {
-        if blob.len() > MAX_BLOB {
+        if blob.len() > MAX_BLOB || !self.is_friendly(from) {
             return false;
         }
-        let Some(found) = self.open_box(from, address, true) else { return false };
+        let Some(found) = self.open_box(from, address) else { return false };
         if found.blobs.contains(&blob) {
             return true;
         }
@@ -708,7 +664,7 @@ impl Attic {
     fn read_mail(&mut self, to: DeviceId, address: MailboxAddress, start: u32) {
         let mut size = 0;
         let blobs = self
-            .open_box(to, address.0, false)
+            .open_box(to, address.0)
             .into_iter()
             .flat_map(|found| found.blobs.iter().skip(start as usize))
             .take_while(|blob| {

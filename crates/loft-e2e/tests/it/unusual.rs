@@ -76,6 +76,7 @@ fn a_later_device_drops_one() {
 #[test]
 fn recovery_is_forgotten_too_early() {
     let (mut w, words) = trio();
+    w.direct = true;
     let id = w.talk(1).id;
     for n in 0..1600 {
         w.tell(1, Command::Send { conversation: id, text: format!("{n}") });
@@ -129,6 +130,7 @@ fn kim(w: &World) -> loft_data::PersonId {
 #[test]
 fn long_name() {
     let mut w = World::new(2);
+    w.direct = true;
     w.create(0, "Kim");
     w.claim(0);
     w.create(1, &"名".repeat(34));
@@ -161,13 +163,13 @@ fn the_other_one_invites() {
 #[test]
 fn invite_on_a_second_device_before_any_friend() {
     let mut w = World::new(2);
+    w.direct = true;
     w.create(0, "Kim");
     w.claim(0);
-    let link = attic_link(&w);
     let words = w.create(1, "Sam");
-    w.tell(1, Command::OpenLink(link));
-    w.run(3);
-    let desk = add(&mut w, &words);
+    let desk = w.add_client();
+    let link = Some(w.see(1).device_link);
+    w.tell(desk, Command::AddThisDevice { words, attic_link: link, device_label: "desk".into() });
     w.run(20);
     w.tell(0, Command::Invite);
     let InviteState::Link(link) = w.see(0).invites[0].state.clone() else { panic!() };
@@ -289,6 +291,7 @@ fn history_is_sent_again() {
 #[test]
 fn stranger_fills_the_attic() {
     let mut w = friends();
+    w.direct = true;
     let eve = w.add_client();
     let device = w.clients[eve].core.device_key().device();
     w.tell(eve, Command::OpenLink(attic_link(&w)));
@@ -410,6 +413,7 @@ fn idle_writes() {
 #[test]
 fn clock_goes_back() {
     let mut w = friends();
+    w.direct = true;
     w.now += 30 * 24 * 3600 * 1000;
     w.run(5);
     w.now -= 30 * 24 * 3600 * 1000;
@@ -599,17 +603,16 @@ fn waiting_entries_of_strangers() {
 #[test]
 fn invite_link_then_words() {
     let mut w = World::new(2);
+    w.direct = true;
     w.create(0, "Kim");
     w.claim(0);
     let words = w.create(1, "Sam");
-    let link = attic_link(&w);
-    w.tell(1, Command::OpenLink(link));
-    w.run(3);
     w.tell(0, Command::Invite);
     let InviteState::Link(link) = w.see(0).invites[0].state.clone() else { panic!() };
     let d = w.add_client();
     w.tell(d, Command::OpenLink(link));
-    w.tell(d, Command::AddThisDevice { words, attic_link: None, device_label: "desk".into() });
+    let link = Some(w.see(1).device_link);
+    w.tell(d, Command::AddThisDevice { words, attic_link: link, device_label: "desk".into() });
     w.run(20);
     assert_eq!(w.see(d).invites.len(), 1);
 }

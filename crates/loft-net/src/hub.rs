@@ -5,7 +5,8 @@ use n0_future::task::{self, AbortOnDropHandle};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
 
 use crate::{
-    Address, Config, Connection, ConnectionId, Event, Events, Message, Net, Peer, StartError,
+    Address, Config, Connection, ConnectionId, Event, Events, Message, Net, Peer, Route, Sender,
+    StartError,
 };
 
 /// All connections of a `Net` as one stream of events, for a caller that handles one event at a
@@ -27,6 +28,7 @@ struct Link {
     outbox: mpsc::UnboundedSender<(Vec<u8>, OwnedSemaphorePermit)>,
     space: Arc<Semaphore>,
     task: AbortOnDropHandle<()>,
+    sender: Sender,
 }
 
 /// Encoded bytes that may wait for one device. A peer that reads slowly but never stops is not
@@ -93,6 +95,7 @@ impl Hub {
         let (id, device, sender) = (connection.id(), connection.peer().device, connection.sender());
         let (outbox, mut queued) = mpsc::unbounded_channel();
         let inbox = self.inbox_sender.clone();
+        let writer = sender.clone();
         let task = task::spawn(async move {
             let read = async {
                 while let Ok(message) = connection.receive().await {
@@ -103,7 +106,7 @@ impl Hub {
             };
             let write = async {
                 while let Some((frame, _permit)) = queued.recv().await {
-                    if sender.send_frame(frame).await.is_err() {
+                    if writer.send_frame(frame).await.is_err() {
                         break;
                     }
                 }
@@ -111,7 +114,7 @@ impl Hub {
             tokio::join!(read, write);
         });
         let space = Arc::new(Semaphore::new(OUTBOX));
-        Link { id, outbox, space, task: AbortOnDropHandle::new(task) }
+        Link { id, outbox, space, task: AbortOnDropHandle::new(task), sender }
     }
 
     /// Does nothing if the device is not connected, or if the message is larger than 1 MiB.
@@ -127,6 +130,11 @@ impl Hub {
             // The task owns the connection, and `Net` reports its end.
             Err(_) => link.task.abort(),
         }
+    }
+
+    /// How each connected device is reached now.
+    pub fn routes(&self) -> HashMap<DeviceId, Route> {
+        self.links.iter().filter_map(|(d, link)| Some((*d, link.sender.route()?))).collect()
     }
 
     /// Closes the connection of a device. Its `Disconnected` still arrives.

@@ -19,6 +19,12 @@
   @media (prefers-color-scheme: light) { :root { --bg: #FFFFFF; --ink: #17181B; --accent: #D9541E; } }
   * { box-sizing: border-box; margin: 0; }
   html, body { height: 100%; overflow: hidden; overscroll-behavior: none; background: var(--bg); }
+  /* An iPhone home-screen app starts with a page that is one status bar too short, also for 100%
+     and `position: fixed`. A root of 100vh makes iOS give it the full screen (WebKit bugs 254868
+     and 301994). Not in a Safari tab: there 100vh goes under the toolbar. */
+  @supports (-webkit-touch-callout: none) {
+    @media (display-mode: standalone), (display-mode: fullscreen) { html, body { height: 100vh; } }
+  }
   #splash { position: fixed; inset: 0; z-index: 2; display: grid; place-content: center; background: var(--bg); }
   #splash i { width: 22px; height: 22px; border-radius: 50%; border: 2px solid var(--accent); border-top-color: transparent; animation: spin .8s linear infinite; }
   @keyframes spin { to { transform: rotate(360deg); } }

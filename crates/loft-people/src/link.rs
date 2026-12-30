@@ -19,10 +19,9 @@ pub enum Link {
 pub struct InviteLink {
     /// The invited person's app accepts an answer only from this person.
     pub from: PersonId,
-    /// The connection key of the device that made the link. It holds a mailbox for the invite.
+    /// The connection key of the device that made the link. It holds the mailbox of the invite, so
+    /// both people must be online at the same time. The inviter has to say yes anyway.
     pub at: [u8; 32],
-    /// An attic that holds a second mailbox, for when the two are not online together.
-    pub attic: Option<[u8; 32]>,
     pub secret: [u8; 32],
 }
 
@@ -49,13 +48,8 @@ impl Link {
         let bytes = BASE64URL_NOPAD.decode(data.as_bytes()).ok()?;
         let (parts, []) = bytes.as_chunks::<32>() else { return None };
         match (kind, parts) {
-            ("i", [from, at, attic @ .., secret]) if attic.len() < 2 => {
-                Some(Self::Invite(InviteLink {
-                    from: PersonId(*from),
-                    at: *at,
-                    attic: attic.first().copied(),
-                    secret: *secret,
-                }))
+            ("i", [from, at, secret]) => {
+                Some(Self::Invite(InviteLink { from: PersonId(*from), at: *at, secret: *secret }))
             }
             ("d", [at, attics @ ..]) if attics.len() < 10 => {
                 Some(Self::Device(DeviceLink { at: *at, attics: attics.to_vec() }))
@@ -70,12 +64,7 @@ impl Link {
     /// `site` is the web address without a slash at the end.
     pub fn to_url(&self, site: &str) -> String {
         let (kind, bytes) = match self {
-            Self::Invite(l) => {
-                let mut parts = vec![l.from.0, l.at];
-                parts.extend(l.attic);
-                parts.push(l.secret);
-                ('i', parts.concat())
-            }
+            Self::Invite(l) => ('i', [l.from.0, l.at, l.secret].concat()),
             Self::Device(l) => ('d', [[l.at].as_slice(), &l.attics].concat().concat()),
             Self::Attic(l) => ('a', [l.attic, l.secret].concat()),
         };
@@ -107,19 +96,11 @@ mod tests {
 
     #[test]
     fn links_survive_a_round_trip_and_nothing_else_parses() {
-        let invite = |attic| {
-            Link::Invite(InviteLink {
-                from: PersonId([1; 32]),
-                at: [4; 32],
-                attic,
-                secret: [3; 32],
-            })
-        };
+        let invite =
+            Link::Invite(InviteLink { from: PersonId([1; 32]), at: [4; 32], secret: [3; 32] });
         let device = |attics| Link::Device(DeviceLink { at: [4; 32], attics });
         let attic = Link::Attic(AtticLink { attic: [2; 32], secret: [3; 32] });
-        for link in
-            [invite(None), invite(Some([2; 32])), attic, device(vec![]), device(vec![[2; 32]])]
-        {
+        for link in [invite, attic, device(vec![]), device(vec![[2; 32]])] {
             let url = link.to_url("https://example.com");
             assert_eq!(Link::parse(&format!(" {url}\n")), Some(link));
             assert_eq!(Link::parse(&url[..url.len() - 2]), None);

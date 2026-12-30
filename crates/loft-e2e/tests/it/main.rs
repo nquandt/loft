@@ -162,6 +162,7 @@ fn deleting_removes_a_message_for_both_and_only_the_author_can() {
 #[test]
 fn different_words_add_nobody() {
     let mut w = World::new(2);
+    w.direct = true;
     w.create(0, "Kim");
     w.claim(0);
     w.create(1, "Sam");
@@ -179,6 +180,7 @@ fn different_words_add_nobody() {
 #[test]
 fn an_invite_survives_restarts_at_every_moment() {
     let mut w = World::new(2);
+    w.direct = true;
     w.create(0, "Kim");
     w.claim(0);
     w.create(1, "Sam");
@@ -401,6 +403,7 @@ fn two_people_meet_and_talk_without_an_attic() {
 #[test]
 fn a_name_shows_before_the_other_side_connects() {
     let mut w = World::new(2);
+    w.direct = true;
     w.create(0, "Kim");
     w.claim(0);
     w.create(1, "Sam");

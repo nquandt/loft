@@ -255,7 +255,26 @@ impl World {
     }
 
     /// `i` invites `j`, and both say yes.
+    /// Meeting needs both people online and connected.
     pub fn meet(&mut self, i: usize, j: usize) {
+        let direct = std::mem::replace(&mut self.direct, true);
+        self.introduce(i, j);
+        self.set_direct(direct);
+    }
+
+    pub fn set_direct(&mut self, direct: bool) {
+        self.direct = direct;
+        if !direct {
+            for i in 0..self.clients.len() {
+                if self.links.iter().any(|(a, b)| *b != ATTIC && (*a == i || *b == i)) {
+                    self.cut(i);
+                }
+            }
+            self.settle();
+        }
+    }
+
+    fn introduce(&mut self, i: usize, j: usize) {
         self.tell(i, Command::Invite);
         let link = self.see(i).invites.iter().find_map(|v| match &v.state {
             InviteState::Link(link) => Some(link.clone()),

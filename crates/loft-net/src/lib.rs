@@ -14,7 +14,7 @@ mod message;
 mod net;
 mod wire;
 
-pub use connection::{Connection, ConnectionId, Reason, SendError, Sender};
+pub use connection::{Connection, ConnectionId, Reason, Route, SendError, Sender};
 pub use hello::{ALPN, Peer};
 pub use hub::{Hub, Incoming};
 pub use message::*;

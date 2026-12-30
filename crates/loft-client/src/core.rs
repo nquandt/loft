@@ -50,6 +50,7 @@ struct PeerState {
     /// The addresses of other devices that this one was told.
     told: Hints,
     told_attics: Vec<ConnectionKey>,
+    route: Option<Route>,
 }
 
 pub struct Core {
@@ -241,7 +242,7 @@ impl Core {
     pub fn wanted(&self) -> BTreeSet<ConnectionKey> {
         let mine = self.keys.connection().public();
         {
-            let asked = self.asked.values().flat_map(|row| hosts(&row.invite.link));
+            let asked = self.asked.values().map(|row| ConnectionKey(row.invite.link.at));
             let known = self.attics.known.iter().chain(self.hints.values()).chain(&self.visited);
             known.copied().chain(asked).chain(self.helper)
         }
@@ -460,12 +461,8 @@ impl Core {
             self.problem = Some(NOT_SET_UP.into());
             return;
         }
-        let link = InviteLink {
-            from: me.person,
-            at: self.keys.connection().public().0,
-            attic: self.attics.known.last().map(|attic| attic.0),
-            secret: random(),
-        };
+        let link =
+            InviteLink { from: me.person, at: self.keys.connection().public().0, secret: random() };
         let card = Card { name: self.name.clone(), devices: me.list.clone() };
         let url = Link::Invite(link.clone()).to_url(&self.config.site);
         let id = link.secret;
@@ -509,7 +506,8 @@ impl Core {
             }
             Link::Device(_) => {
                 self.problem = Some(
-                    "This link is for a new device of yours. Paste it there, together with your 24 words.".into(),
+                    "This link is for a new device of yours. Paste it there, together with your 24 words."
+                        .into(),
                 );
             }
             Link::Invite(link) if link.from == me.person => {
@@ -533,7 +531,7 @@ impl Core {
 
     fn visit(&mut self, link: &Link) {
         match link {
-            Link::Invite(link) => self.visited.extend(link.attic.map(ConnectionKey)),
+            Link::Invite(_) => {}
             Link::Attic(link) => {
                 self.visited.insert(ConnectionKey(link.attic));
             }
@@ -553,15 +551,8 @@ impl Core {
         let Some(row) = self.invited.get_mut(&id).filter(|row| row.finish.is_none()) else {
             return;
         };
-        let mailbox = MailboxAddress(row.invite.link.mailbox().address());
-        let boxes = self.peers.values().filter_map(|p| p.mail.get(&mailbox));
-        let other = self.boxes.get(&id).into_iter().chain(boxes).find_map(|blobs| {
-            match row.invite.step(blobs) {
-                Progress::Compare { other, .. } => Some(other),
-                _ => None,
-            }
-        });
-        let Some(other) = other else {
+        let blobs = self.boxes.get(&id).cloned().unwrap_or_default();
+        let Progress::Compare { other, .. } = row.invite.step(&blobs) else {
             self.problem = Some("loft is not connected. Please try again in a moment.".into());
             return;
         };
@@ -836,6 +827,7 @@ impl Core {
             mail: HashMap::new(),
             told: Hints::new(),
             told_attics: Vec::new(),
+            route: None,
         };
         self.peers.insert(peer.device, state);
         self.greet(peer.device);
@@ -848,6 +840,21 @@ impl Core {
         }
     }
 
+    /// How each connected device is reached now.
+    pub fn routes(&mut self, mut routes: HashMap<DeviceId, loft_net::Route>) {
+        for (device, peer) in &mut self.peers {
+            let route = routes.remove(device).map(|route| match route {
+                loft_net::Route::Direct => Route::Direct,
+                loft_net::Route::Relay => Route::Relay,
+            });
+            if std::mem::replace(&mut peer.route, route) != route {
+                let shown =
+                    self.rooms.values().filter(|r| r.with.is_some() && r.with == peer.person);
+                self.dirty.extend(shown.map(Room::id));
+            }
+        }
+    }
+
     fn is_attic(&self, device: DeviceId) -> bool {
         self.peers.get(&device).is_some_and(|p| self.attics.known.contains(&p.key))
     }
@@ -855,7 +862,7 @@ impl Core {
     /// Attics and devices that hold a mailbox which this device reads.
     fn mail_hosts(&self) -> Vec<DeviceId> {
         let asked: BTreeSet<_> =
-            self.asked.values().flat_map(|row| hosts(&row.invite.link)).collect();
+            self.asked.values().map(|row| ConnectionKey(row.invite.link.at)).collect();
         let host = |peer: &PeerState| {
             self.attics.known.contains(&peer.key)
                 || self.visited.contains(&peer.key)
@@ -1013,9 +1020,7 @@ impl Core {
                 if stored {
                     self.read_mail(from, address);
                 } else {
-                    self.problem = Some(
-                        "The attic has no space for this invite. Please try again later.".into(),
-                    );
+                    self.invite_is_gone(address);
                 }
             }
             Wire::Claimed { accepted } => {
@@ -1172,6 +1177,7 @@ impl Core {
             .collect();
         for id in invited {
             self.invited.remove(&id);
+            self.boxes.remove(&id);
             self.out.deletes.push(rows::key(rows::INVITED, &id));
             if self.invite_states.contains_key(&id) {
                 self.invite_states
@@ -1189,16 +1195,11 @@ impl Core {
     /// Reads every mailbox in which something can be new.
     fn poll(&mut self) {
         self.last_poll = self.now;
-        let invites = self
-            .invited
+        let mut boxes: Vec<_> = self
+            .asked
             .values()
-            .map(|r| &r.invite.link)
-            .chain(self.asked.values().map(|r| &r.invite.link));
-        let mut boxes: Vec<_> = invites
-            .flat_map(|link| {
-                let address = MailboxAddress(link.mailbox().address());
-                hosts(link).map(move |host| (Some(host), address))
-            })
+            .map(|row| &row.invite.link)
+            .map(|link| (Some(ConnectionKey(link.at)), MailboxAddress(link.mailbox().address())))
             .collect();
         if let Some(adding) = &self.adding {
             boxes.push((None, MailboxAddress(Words::new(adding.words).mailbox().address())));
@@ -1249,12 +1250,8 @@ impl Core {
         {
             self.finish_adding(key, &blobs);
         }
-        let find = |link: &InviteLink| link.mailbox().address() == address.0;
-        if let Some(id) = self.invited.iter().find(|(_, r)| find(&r.invite.link)).map(|(id, _)| *id)
-        {
-            self.step_invited(Some(from), address, id, &blobs);
-        }
-        if let Some(id) = self.asked.iter().find(|(_, r)| find(&r.invite.link)).map(|(id, _)| *id) {
+        let asked = self.asked.iter().find(|(_, r)| r.invite.link.mailbox().address() == address.0);
+        if let Some(id) = asked.map(|(id, _)| *id) {
             self.step_asked(from, address, id, &blobs);
         }
     }
@@ -1273,7 +1270,10 @@ impl Core {
     }
 
     fn show_mailbox(&mut self, to: DeviceId, address: MailboxAddress, start: u32) {
-        let Some(blobs) = self.mailbox(address) else { return };
+        let Some(blobs) = self.mailbox(address) else {
+            // Not open any more. Attics answer the same way when they do not take a blob.
+            return self.send(to, Wire::MailboxAppended { address, stored: false });
+        };
         let mut size = 0;
         let part: Vec<_> = blobs
             .iter()
@@ -1285,21 +1285,6 @@ impl Core {
             .cloned()
             .collect();
         self.send(to, Wire::MailboxBlobs { address, from: start, blobs: part });
-        // The other side has read everything, so also the result.
-        let done = self.invited.iter().find(|(_, row)| {
-            row.finish.is_some()
-                && start as usize >= blobs.len()
-                && row.invite.link.mailbox().address() == address.0
-        });
-        if let Some(id) = done.map(|(id, _)| *id) {
-            self.forget_invite(id);
-        }
-    }
-
-    fn forget_invite(&mut self, id: [u8; 32]) {
-        self.invited.remove(&id);
-        self.boxes.remove(&id);
-        self.out.deletes.push(rows::key(rows::INVITED, &id));
     }
 
     fn take_blob(&mut self, address: MailboxAddress, blob: Vec<u8>) -> bool {
@@ -1315,7 +1300,7 @@ impl Core {
             blobs.push(blob);
         }
         let blobs = blobs.clone();
-        self.step_invited(None, address, id, &blobs);
+        self.step_invited(id, &blobs);
         true
     }
 
@@ -1327,24 +1312,8 @@ impl Core {
         (there < mine.number).then(|| me.list_box.seal(&rows::encode(&me.list)))?
     }
 
-    /// `host` holds the mailbox with these blobs. `None` is this device.
-    fn step_invited(
-        &mut self,
-        host: Option<DeviceId>,
-        address: MailboxAddress,
-        id: [u8; 32],
-        blobs: &[Vec<u8>],
-    ) {
+    fn step_invited(&mut self, id: [u8; 32], blobs: &[Vec<u8>]) {
         let Some(row) = self.invited.get_mut(&id) else { return };
-        if let Some(finish) = &row.finish {
-            if blobs.contains(finish) {
-                self.forget_invite(id);
-            } else if let Some(host) = host {
-                let blob = finish.clone();
-                self.send(host, Wire::MailboxAppend { address, blob });
-            }
-            return;
-        }
         let before = rows::encode(row);
         let progress = row.invite.step(blobs);
         let after = rows::encode(row);
@@ -1369,11 +1338,19 @@ impl Core {
                 None
             }
         };
-        match (post, host) {
-            (Some(blob), Some(host)) => self.send(host, Wire::MailboxAppend { address, blob }),
-            (Some(blob), None) => self.boxes.entry(id).or_default().push(blob),
-            (None, _) => {}
+        if let Some(blob) = post {
+            self.boxes.entry(id).or_default().push(blob);
         }
+    }
+
+    /// The inviter's device does not know this invite any more.
+    fn invite_is_gone(&mut self, address: MailboxAddress) {
+        let asked = self.asked.iter().find(|(_, r)| r.invite.link.mailbox().address() == address.0);
+        let Some(id) = asked.map(|(id, _)| *id) else { return };
+        self.asked.remove(&id);
+        self.out.deletes.push(rows::key(rows::ASKED, &id));
+        let why = "This link does not work any more. Please ask for a new one.";
+        self.invite_states.insert(id, InviteState::Ended(why.into()));
     }
 
     fn step_asked(
@@ -1408,10 +1385,6 @@ impl Core {
             }
             Progress::Accepted { inviter, room } => {
                 if let Some(list) = inviter.devices.open() {
-                    // Now the attic holds a room of this person, so it becomes one of theirs.
-                    if let Some(attic) = link.attic {
-                        self.learn_attic(ConnectionKey(attic));
-                    }
                     // Which of the devices it is shows only when it is connected. Until then the
                     // address stands under its own number.
                     self.hints.insert(DeviceId(link.at), ConnectionKey(link.at));
@@ -1538,7 +1511,11 @@ impl Core {
                     }
                 })
                 .collect();
-            let here = self.peers.values().any(|p| p.person == Some(with));
+            let theirs = || self.peers.values().filter(|p| p.person == Some(with));
+            let here = theirs().next().is_some();
+            // They may have two devices here. The better way counts.
+            let route =
+                theirs().filter_map(|p| p.route).min_by_key(|route| *route != Route::Direct);
             self.out.puts.push((
                 rows::key(rows::PUSH_ROOM, &id.0),
                 rows::encode(&room.push_room(name.clone())),
@@ -1548,6 +1525,7 @@ impl Core {
                 name,
                 unread,
                 here,
+                route,
                 messages: Arc::new(messages),
             };
             self.shown.insert(id, Arc::new(shown));
@@ -1573,11 +1551,6 @@ fn lists(
         let signed: SignedDeviceList = rows::decode(&mailbox.open(blob)?)?;
         Some((signed.open().filter(|list| list.person == person)?, signed))
     })
-}
-
-/// Who holds the mailboxes of an invite.
-fn hosts(link: &InviteLink) -> impl Iterator<Item = ConnectionKey> + use<> {
-    [Some(link.at), link.attic].into_iter().flatten().map(ConnectionKey)
 }
 
 /// Cuts a text to a number of characters and of bytes.

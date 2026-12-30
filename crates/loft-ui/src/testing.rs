@@ -271,6 +271,7 @@ impl Fake {
             name: name.into(),
             unread: 0,
             here,
+            route: here.then_some(loft_client::Route::Direct),
             messages: Arc::new(messages),
         }));
     }

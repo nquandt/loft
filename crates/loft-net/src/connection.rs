@@ -137,7 +137,22 @@ pub struct Sender {
     queue: mpsc::UnboundedSender<Queued>,
 }
 
+/// How packets travel to a peer now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Route {
+    Direct,
+    /// Through a relay, which sees no content.
+    Relay,
+}
+
 impl Sender {
+    /// `None` while no path is chosen.
+    pub fn route(&self) -> Option<Route> {
+        let paths = self.link.conn.paths();
+        let path = paths.iter().find(|path| path.is_selected())?;
+        Some(if path.is_relay() { Route::Relay } else { Route::Direct })
+    }
+
     /// Starts the task that writes. `first` goes before all messages.
     pub(crate) fn start(
         link: Link,

@@ -47,8 +47,17 @@ pub struct Conversation {
     pub unread: usize,
     /// One of the other person's devices is connected now.
     pub here: bool,
+    /// How this device reaches the other person, while they are here.
+    pub route: Option<Route>,
     /// Oldest first.
     pub messages: Arc<Vec<Message>>,
+}
+
+/// The way of the packets. Both ways are encrypted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Route {
+    Direct,
+    Relay,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
