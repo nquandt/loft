@@ -39,3 +39,11 @@ No real iPhone was used.
   clipboard there. Use HTTPS.
 - A tap on any button while the list still glides only stops the list.
 - No undo, no drag handles on a selection, no scrolling while a selection is dragged past the edge.
+
+## On a real iPhone (30 December 2026, home-screen app, WebGPU)
+
+Seen in the owner's screenshot: typing, emoji, dictation, pasted text and typing after a lock all arrived. The message box sits directly above the keyboard. 60 frames/s, longest gap 50 ms in 5 s, start 947 ms. The owner's verdict on feel is still open.
+
+To fix in the real app:
+- iOS blurs a strip below the status bar, and the header title sits in it. The header needs more space at the top.
+- iOS adds its own bar (up, down, done) above the keyboard for web text fields. Plan the phone layout with that space gone.
