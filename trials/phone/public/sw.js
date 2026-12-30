@@ -1,6 +1,6 @@
-import { from64, get, set } from './store.js';
-const CACHE = 'trial-1';
-const FILES = ['/', '/app.js', '/store.js', '/manifest.json', '/icon.png'];
+// The server puts store.js in front of this file: Safari loads a worker's imports without the login cookie.
+const CACHE = 'trial-2';
+const FILES = ['/', '/app.js', '/store.js', '/icon.png'];
 addEventListener('install', (e) => { skipWaiting(); e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES))); });
 addEventListener('activate', (e) => e.waitUntil(clients.claim()));
 addEventListener('fetch', (e) => {

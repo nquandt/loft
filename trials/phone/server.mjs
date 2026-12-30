@@ -76,6 +76,11 @@ const api = {
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, ORIGIN);
   const send = (status, value) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(value)); };
+  // LOGIN_WALL=1 imitates Cloudflare Access for check-login.mjs.
+  if (process.env.LOGIN_WALL && !/login=ok/.test(req.headers.cookie ?? '')) {
+    console.log('no login:', url.pathname, req.headers['sec-fetch-dest'], req.headers['user-agent']);
+    res.writeHead(302, { location: 'https://login.invalid/' }); return res.end();
+  }
   try {
     if (url.pathname === '/api/key') return send(200, { key: vapid.publicKey });
     const handler = api[`${req.method} ${url.pathname}`];
@@ -83,8 +88,12 @@ const server = http.createServer(async (req, res) => {
     const name = url.pathname === '/' ? 'index.html' : url.pathname.slice(1);
     if (req.method !== 'GET' || !fs.readdirSync(PUBLIC).includes(name)) return send(404, { error: 'not found' });
     res.writeHead(200, { 'content-type': TYPES[path.extname(name)], 'cache-control': 'no-cache',
-      'content-security-policy': "default-src 'self'; style-src 'self' 'unsafe-inline'", 'x-robots-tag': 'noindex' });
-    res.end(fs.readFileSync(path.join(PUBLIC, name)));
+      'content-security-policy': "default-src 'self'; manifest-src 'self' data:; style-src 'self' 'unsafe-inline'", 'x-robots-tag': 'noindex' });
+    const file = (n) => fs.readFileSync(path.join(PUBLIC, n));
+    if (name === 'sw.js') return res.end(file('store.js').toString().replaceAll('export ', '') + file(name));
+    // Safari fetches a manifest without the login cookie, so the page carries it.
+    if (name === 'index.html') return res.end(file(name).toString().replace('/manifest.json', `data:application/manifest+json,${encodeURIComponent(file('manifest.json').toString().replaceAll('"/', `"${ORIGIN}/`))}`));
+    res.end(file(name));
   } catch (e) { send(400, { error: e.message }); }
 });
 if (process.argv[1] === import.meta.filename) server.listen(PORT, '127.0.0.1', () => console.log(`${ORIGIN} on 127.0.0.1:${PORT}`));

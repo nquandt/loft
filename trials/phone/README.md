@@ -6,4 +6,6 @@ Checks what an iPhone home-screen web app can do: a passkey that approves a devi
 - Check: `PW=<folder with node_modules/playwright-core> SHOT=/tmp/phone.png node check.mjs`
 - Results from a phone are in `.data/results.jsonl`.
 
+Behind a login wall such as Cloudflare Access, Safari loads worker imports and the manifest without the login cookie. The worker is therefore one file and the page carries its manifest. `check-login.mjs` tests this.
+
 Passed in headless Chromium: passkey signature, rejection of a changed list, wrong site and wrong key, sealed push opened by the service worker, offline start. Not proven there: showing the notification, and anything about a real iPhone.

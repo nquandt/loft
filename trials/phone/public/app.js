@@ -63,9 +63,9 @@ run('forget', async () => {
 });
 
 async function start() {
-  if (!('serviceWorker' in navigator)) throw new Error('no service worker');
-  await navigator.serviceWorker.register('/sw.js', { type: 'module' });
   show('installed', installed(), installed() ? 'Opened from the home screen.' : 'Tap Share, then Add to Home Screen, and open it from there.');
+  if (!('serviceWorker' in navigator)) throw new Error('no service worker');
+  await navigator.serviceWorker.register('/sw.js');
   const now = { name: 'Ed25519' };
   let device = await get('device');
   const old = !!device;
