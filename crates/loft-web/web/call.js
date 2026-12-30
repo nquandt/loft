@@ -35,6 +35,8 @@ const LIMITS = {
   lost: 20_000,
 };
 const TICK = 100;
+// The highest bit of a frame number: the sender hears nothing on the direct path.
+const DEAF = 0x8000_0000 | 0;
 
 export function createCall({ send, sendFrame, onState = () => {}, iceServers = [], relayOnly = false, limits = {}, microphone = openMicrophone }) {
   const limit = { ...LIMITS, ...limits };
@@ -67,7 +69,7 @@ export function createCall({ send, sendFrame, onState = () => {}, iceServers = [
     reason = null;
     now = {
       id, phase, peer, muted: false, micPaused: false, peerMic: true, mic: null, stream: null, pc: null, relay: null,
-      offers: false, waiting: [], since: Date.now(), heard: 0, relayed: 0, noDirect: 0, tried: 0, ticked: Date.now(),
+      offers: false, waiting: [], since: Date.now(), heard: 0, relayed: 0, unheard: 0, noDirect: 0, tried: 0, ticked: Date.now(),
       frames: 0, ticks: 0, packets: 0, arrived: 0, deaf: false,
       // They exist from the start, so a tap can choose their output before there is sound.
       direct: new Audio(), fallback: new Audio(), headset: null, chose: false,
@@ -234,6 +236,7 @@ export function createCall({ send, sendFrame, onState = () => {}, iceServers = [
   const path = (call) => (works(call) && !hearsRelay(call) ? 'direct' : 'relay');
 
   // A path mostly dies in both directions, so who hears nothing assumes that nobody hears him.
+  // If only one direction died, the relay frames of the deaf side say so (`DEAF`).
   async function count(call) {
     if (!connected(call)) return;
     const packets = [...(await call.pc.getStats()).values()].find((it) => it.type === 'inbound-rtp')?.packetsReceived;
@@ -271,6 +274,7 @@ export function createCall({ send, sendFrame, onState = () => {}, iceServers = [
     const wait = call.phase === 'talking' ? limit.directAgain : limit.firstDirect;
     if (works(call)) call.relay?.send(false);
     else if (call.deaf || time - call.noDirect > wait) relay(call)?.send(true);
+    if (time - call.unheard < 300) relay(call)?.send(true);
     // While a path dies, the same words can arrive on both.
     call.direct.muted = hearsRelay(call);
     if (call.phase === 'connecting' && (connected(call) || hearsRelay(call))) {
@@ -287,7 +291,7 @@ export function createCall({ send, sendFrame, onState = () => {}, iceServers = [
       call.relay = createRelayAudio(call.stream, (opus) => {
         const bytes = new Uint8Array(8 + opus.length);
         bytes.set(tag);
-        new DataView(bytes.buffer).setUint32(4, call.frames++);
+        new DataView(bytes.buffer).setUint32(4, (call.frames++ | (works(call) ? 0 : DEAF)) >>> 0);
         bytes.set(opus, 8);
         sendFrame?.(bytes);
       });
@@ -396,7 +400,9 @@ export function createCall({ send, sendFrame, onState = () => {}, iceServers = [
       const call = now;
       if (!call || bytes.length <= 8 || tagOf(call.id).some((byte, i) => byte !== bytes[i])) return;
       if (call.phase !== 'connecting' && call.phase !== 'talking') return;
-      const number = new DataView(bytes.buffer, bytes.byteOffset).getUint32(4);
+      const word = new DataView(bytes.buffer, bytes.byteOffset).getUint32(4);
+      if (word & DEAF) call.unheard = Date.now();
+      const number = word & ~DEAF;
       if (!relay(call)?.receive(number, bytes.subarray(8))) return;
       call.relayed = call.heard = Date.now();
     },
