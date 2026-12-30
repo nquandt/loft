@@ -8,6 +8,9 @@ pub struct DeviceList {
     pub person: PersonId,
     /// Starts at 1. The highest number wins.
     pub number: u64,
+    /// Derived from the recovery words. Room keys are sealed to it as well, so that a new device
+    /// can read the history when no other device is on.
+    pub recovery: SealKey,
     pub devices: Vec<ListedDevice>,
     /// Devices that may never return.
     pub removed: Vec<DeviceId>,
@@ -45,6 +48,7 @@ impl DeviceList {
     pub fn follows(&self, old: &DeviceList) -> bool {
         self.person == old.person
             && self.number > old.number
+            && self.recovery == old.recovery
             && old.removed.iter().all(|gone| self.removed.contains(gone))
     }
 
@@ -87,6 +91,7 @@ mod tests {
         DeviceList {
             person: key.person(),
             number,
+            recovery: SealKey([0; 32]),
             devices: devices
                 .iter()
                 .map(|n| ListedDevice {
