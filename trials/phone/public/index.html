@@ -1,0 +1,15 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>loft test</title><link rel="manifest" href="/manifest.json"><link rel="apple-touch-icon" href="/icon.png"><meta name="theme-color" content="#0C0D0F"><meta name="apple-mobile-web-app-capable" content="yes">
+<style>
+body{margin:0;background:#0C0D0F;color:#ECEDF0;font:16px/1.5 system-ui;padding:calc(env(safe-area-inset-top) + 20px) 18px calc(env(safe-area-inset-bottom) + 28px);max-width:560px}
+h1{font-size:24px;letter-spacing:-.03em;margin:0 0 4px}h2{font-size:16px;margin:0}p{margin:4px 0 0;color:#A8ABB4}
+section{background:#131417;border:1px solid #24262B;border-radius:12px;padding:14px 16px;margin-top:12px}
+button{font:inherit;font-weight:600;min-height:44px;margin:10px 8px 0 0;padding:0 16px;border:0;border-radius:9px;background:#ECEDF0;color:#0C0D0F}
+button.quiet{background:#24262B;color:#ECEDF0}.good{color:#7FD6A4}.bad{color:#FF9A6C}
+</style></head><body><h1>loft test</h1><p>Throwaway test. Nothing here is real.</p>
+<section><h2>1. Home screen</h2><p id="installed-result">Checking</p></section>
+<section><h2>2. This device’s key</h2><p id="device-result">Checking</p></section>
+<section><h2>3. Passkey</h2><button id="passkey">Make a passkey</button><button id="approve">Approve a device</button><p id="passkey-result"></p><p id="approve-result"></p></section>
+<section><h2>4. Message while closed</h2><button id="push">Send me one in 20 seconds</button><p id="push-result">Tap, then close the app and lock the phone.</p></section>
+<section><h2>5. Clean up</h2><button id="forget" class="quiet">Remove everything</button><p id="forget-result"></p></section>
+<script type="module" src="/app.js"></script></body></html>

@@ -1,0 +1,9 @@
+# Trial: phone web app
+
+Checks what an iPhone home-screen web app can do: a passkey that approves a device list, a device key that cannot be exported, a sealed push message opened while the app is closed, and offline start.
+
+- Run: `npm install --ignore-scripts && npm start`, then open http://localhost:8931. Set `ORIGIN` to the public address when a tunnel is used.
+- Check: `PW=<folder with node_modules/playwright-core> SHOT=/tmp/phone.png node check.mjs`
+- Results from a phone are in `.data/results.jsonl`.
+
+Passed in headless Chromium: passkey signature, rejection of a changed list, wrong site and wrong key, sealed push opened by the service worker, offline start. Not proven there: showing the notification, and anything about a real iPhone.
