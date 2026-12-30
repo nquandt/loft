@@ -1,0 +1,15 @@
+[package]
+name = "loft-e2e"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+loft-attic.workspace = true
+loft-client.workspace = true
+loft-data.workspace = true
+loft-net.workspace = true
+postcard.workspace = true

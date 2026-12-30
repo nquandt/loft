@@ -94,20 +94,23 @@ impl RoomKey {
     }
 
     /// Seals this key to someone. `None` if `to` is not a valid key.
-    pub fn seal_to(&self, room: RoomId, to: SealKey) -> Option<SealedKey> {
+    pub fn seal_to(&self, room: RoomId, author: DeviceId, to: SealKey) -> Option<SealedKey> {
         let public = <X25519HkdfSha256 as Kem>::PublicKey::from_bytes(&to.0).ok()?;
         let (encapsulated, sealed) = single_shot_seal::<
             ChaCha20Poly1305,
             HkdfSha256,
             X25519HkdfSha256,
-        >(&OpModeS::Base, &public, &info(room), &self.0, b"")
+        >(
+            &OpModeS::Base, &public, &info(room, author), &self.0, b""
+        )
         .ok()?;
         Some(SealedKey { to, encapsulated: encapsulated.to_bytes().into(), sealed })
     }
 
-    /// Finds and opens the copy for `secret`. The caller must have checked who wrote the entry.
+    /// Finds and opens the copy for `secret`. `author` wrote the entry that holds it.
     pub fn open_from(
         room: RoomId,
+        author: DeviceId,
         id: KeyId,
         sealed: &[SealedKey],
         secret: &SealSecret,
@@ -121,7 +124,7 @@ impl RoomKey {
                 &OpModeR::Base,
                 &private,
                 &encapsulated,
-                &info(room),
+                &info(room, author),
                 &s.sealed,
                 b"",
             )
@@ -131,8 +134,9 @@ impl RoomKey {
     }
 }
 
-fn info(room: RoomId) -> Vec<u8> {
-    [b"loft/1 room key\0".as_slice(), &room.0].concat()
+/// Binds the author, so that nobody can pass on a sealed key as their own.
+fn info(room: RoomId, author: DeviceId) -> Vec<u8> {
+    [b"loft/1 room key\0".as_slice(), &room.0, &author.0].concat()
 }
 
 impl fmt::Debug for SealSecret {
@@ -180,10 +184,11 @@ mod tests {
     fn a_room_key_reaches_only_its_receivers() {
         let (a, b) = (SealSecret::from_seed([1; 32]), SealSecret::from_seed([2; 32]));
         let key = RoomKey::new([5; 32]);
-        let sealed = vec![key.seal_to(ROOM, a.public()).unwrap()];
-        assert_eq!(RoomKey::open_from(ROOM, key.id(), &sealed, &a), Some(key.clone()));
-        assert_eq!(RoomKey::open_from(ROOM, key.id(), &sealed, &b), None);
-        assert_eq!(RoomKey::open_from(RoomId([9; 32]), key.id(), &sealed, &a), None);
-        assert_eq!(RoomKey::open_from(ROOM, RoomKey::new([6; 32]).id(), &sealed, &a), None);
+        let sealed = vec![key.seal_to(ROOM, ME, a.public()).unwrap()];
+        assert_eq!(RoomKey::open_from(ROOM, ME, key.id(), &sealed, &a), Some(key.clone()));
+        assert_eq!(RoomKey::open_from(ROOM, ME, key.id(), &sealed, &b), None);
+        assert_eq!(RoomKey::open_from(RoomId([9; 32]), ME, key.id(), &sealed, &a), None);
+        assert_eq!(RoomKey::open_from(ROOM, DeviceId([9; 32]), key.id(), &sealed, &a), None);
+        assert_eq!(RoomKey::open_from(ROOM, ME, RoomKey::new([6; 32]).id(), &sealed, &a), None);
     }
 }

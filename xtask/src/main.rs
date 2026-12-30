@@ -15,8 +15,8 @@ const LAYERS: &[(&str, &[&str])] = &[
     (FEATURE, &["loft-chat", "loft-people"]),
     ("client", &["loft-client"]),
     ("interface", &["loft-ui"]),
-    ("program", &["loft-desktop", "loft-web"]),
-    ("e2e", &[]),
+    ("program", &["loft-attic", "loft-desktop", "loft-web"]),
+    ("e2e", &["loft-e2e"]),
 ];
 const FEATURE: &str = "feature";
 const TESTKIT: &str = "testkit";
@@ -25,7 +25,19 @@ const TESTKIT: &str = "testkit";
 const TOOLS: &[&str] = &["xtask"];
 
 /// Crates that must compile for the browser.
-const WASM: &[&str] = &["loft-chat", "loft-seal", "loft-client", "loft-data", "loft-log", "loft-net", "loft-people", "loft-rules", "loft-ui", "loft-web", "loft-store"];
+const WASM: &[&str] = &[
+    "loft-chat",
+    "loft-seal",
+    "loft-client",
+    "loft-data",
+    "loft-log",
+    "loft-net",
+    "loft-people",
+    "loft-rules",
+    "loft-ui",
+    "loft-web",
+    "loft-store",
+];
 
 struct Edge {
     from: String,

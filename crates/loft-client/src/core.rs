@@ -1,0 +1,1273 @@
+//! The client as plain logic. It never waits, reads a clock or touches a disk or a network: the
+//! caller passes everything in and carries out the `Effects`.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::Arc;
+
+use loft_chat::{Content as ChatContent, MAX_TEXT, Payload};
+use loft_data::{
+    Body, Control, Create, DeviceId, ListedDevice, PersonId, RecordHash, RoomId, SecretKey,
+    SignedDeviceList,
+};
+use loft_log::Have;
+use loft_net::{
+    ClaimSecret, ConnectionKey, ConnectionSecret, MailboxAddress, Message as Wire, Peer,
+    PushSubscription,
+};
+use loft_people::{
+    Asked, Card, INVITE_LIFE_MS, InviteLink, Invited, Link, Mailbox, Progress, Words, add_device,
+    first_list,
+};
+use loft_seal::{RoomKey, SealSecret};
+
+use crate::api::*;
+use crate::room::{Own, Room};
+use crate::rows::{self, Adding, AskedRow, Attics, Hints, InvitedRow, Keys, Marks, Me};
+
+#[derive(Clone, Debug)]
+pub struct Config {
+    /// The web address in links, without a slash at the end.
+    pub site: String,
+    /// The attic that people use if they have none of their own.
+    pub attic: Option<ConnectionKey>,
+}
+
+/// What the caller must do: first store `puts` and `deletes` as one step, then send.
+/// Nothing may be sent before it is stored, or a restart could write a second history.
+#[derive(Debug, Default)]
+pub struct Effects {
+    pub puts: Vec<(Vec<u8>, Vec<u8>)>,
+    pub deletes: Vec<Vec<u8>>,
+    pub sends: Vec<(DeviceId, Wire)>,
+}
+
+struct PeerState {
+    key: ConnectionKey,
+    person: Option<PersonId>,
+    /// What the other side has or was sent, for each room that it asked for.
+    sent: HashMap<RoomId, Have>,
+    /// The last `Have` of the other side.
+    has: HashMap<RoomId, Have>,
+    mail: HashMap<MailboxAddress, Vec<Vec<u8>>>,
+}
+
+pub struct Core {
+    config: Config,
+    keys: Keys,
+    device: SecretKey,
+    seal: SealSecret,
+    me: Option<Me>,
+    adding: Option<Adding>,
+    adding_since: Option<u64>,
+    name: String,
+    attics: Attics,
+    hints: Hints,
+    push: Option<PushSubscription>,
+    rooms: BTreeMap<RoomId, Room>,
+    invited: BTreeMap<[u8; 32], InvitedRow>,
+    asked: BTreeMap<[u8; 32], AskedRow>,
+    invite_states: BTreeMap<[u8; 32], InviteState>,
+    /// A link that was opened before there was a person.
+    waiting_link: Option<String>,
+    peers: HashMap<DeviceId, PeerState>,
+    problem: Option<String>,
+    now: u64,
+    last_poll: u64,
+    out: Effects,
+    dirty: BTreeSet<RoomId>,
+    shown: HashMap<RoomId, Arc<Conversation>>,
+}
+
+const POLL_MS: u64 = 2500;
+const ADD_LIMIT_MS: u64 = 45_000;
+const NO_ATTIC: &str =
+    "loft needs an attic for this. Open the link that your attic showed when it started.";
+
+fn random<const N: usize>() -> [u8; N] {
+    let mut out = [0; N];
+    // Without randomness no key is safe, so stopping is the only right answer.
+    #[expect(clippy::expect_used)]
+    getrandom::fill(&mut out).expect("the system has a random source");
+    out
+}
+
+impl Core {
+    /// `rows` is everything in the store, in key order.
+    pub fn load(rows: Vec<(Vec<u8>, Vec<u8>)>, config: Config, now_ms: u64) -> Self {
+        let mut map: BTreeMap<Vec<u8>, Vec<u8>> = rows.into_iter().collect();
+        let mut out = Effects::default();
+        let keys = map.get(rows::KEYS).and_then(|v| rows::decode(v)).unwrap_or_else(|| {
+            let keys = Keys::new([random(), random(), random()]);
+            out.puts.push((rows::KEYS.into(), rows::encode(&keys)));
+            keys
+        });
+        let read = |key: &[u8]| map.get(key).cloned();
+        let mut core = Self {
+            device: keys.device(),
+            seal: keys.seal(),
+            keys,
+            me: read(rows::ME).and_then(|v| rows::decode(&v)),
+            adding: read(rows::ADDING).and_then(|v| rows::decode(&v)),
+            adding_since: None,
+            name: String::new(),
+            attics: read(rows::ATTICS).and_then(|v| rows::decode(&v)).unwrap_or_default(),
+            hints: read(rows::HINTS).and_then(|v| rows::decode(&v)).unwrap_or_default(),
+            push: read(rows::PUSH).and_then(|v| rows::decode(&v)),
+            rooms: BTreeMap::new(),
+            invited: BTreeMap::new(),
+            asked: BTreeMap::new(),
+            invite_states: BTreeMap::new(),
+            waiting_link: None,
+            peers: HashMap::new(),
+            problem: None,
+            now: now_ms,
+            last_poll: 0,
+            out,
+            dirty: BTreeSet::new(),
+            shown: HashMap::new(),
+            config,
+        };
+        if core.adding.is_some() {
+            core.adding_since = Some(now_ms);
+        }
+        if let Some(attic) = core.config.attic {
+            core.learn_attic(attic);
+        }
+        core.load_rooms(&mut map);
+        core.load_invites(&map);
+        core.upkeep();
+        core
+    }
+
+    fn load_rooms(&mut self, map: &mut BTreeMap<Vec<u8>, Vec<u8>>) {
+        let Some(me) = self.me.as_ref().map(|me| me.person) else { return };
+        let mut stored: BTreeMap<RoomId, Vec<Vec<u8>>> = BTreeMap::new();
+        for (key, value) in
+            map.range(rows::ENTRY.to_vec()..).take_while(|(k, _)| k.starts_with(rows::ENTRY))
+        {
+            let id =
+                key.get(rows::ENTRY.len()..rows::ENTRY.len() + 32).and_then(|b| b.try_into().ok());
+            if let Some(id) = id {
+                stored.entry(RoomId(id)).or_default().push(value.clone());
+            }
+        }
+        // The own room first: it says which other rooms there are.
+        let own = RoomId::own(me);
+        self.rooms.insert(own, Room::new(own, me, None));
+        self.replay(own, stored.remove(&own).unwrap_or_default());
+        self.apply_own();
+        for (id, entries) in stored {
+            self.replay(id, entries);
+            let marks =
+                map.get(&rows::key(rows::MARKS, &id.0)).and_then(|v| rows::decode::<Marks>(v));
+            if let (Some(room), Some(marks)) = (self.rooms.get_mut(&id), marks) {
+                room.marks = marks;
+            }
+        }
+    }
+
+    fn replay(&mut self, id: RoomId, entries: Vec<Vec<u8>>) {
+        let secrets = self.secrets();
+        let Some(room) = self.rooms.get_mut(&id) else { return };
+        for bytes in entries {
+            let entry = rows::decode::<loft_data::SignedEntry>(&bytes).and_then(|e| e.open());
+            if let Some(entry) = entry {
+                // It was accepted before, so it is accepted again.
+                let _ = room.insert(entry, &secrets);
+            }
+        }
+        self.dirty.insert(id);
+    }
+
+    fn load_invites(&mut self, map: &BTreeMap<Vec<u8>, Vec<u8>>) {
+        for (key, value) in map {
+            if key.starts_with(rows::INVITED)
+                && let Some(row) = rows::decode::<InvitedRow>(value)
+            {
+                let link = Link::Invite(row.invite.link.clone()).to_url(&self.config.site);
+                if row.finish.is_none() {
+                    self.invite_states.insert(row.invite.link.secret, InviteState::Link(link));
+                }
+                self.invited.insert(row.invite.link.secret, row);
+            } else if key.starts_with(rows::ASKED)
+                && let Some(row) = rows::decode::<AskedRow>(value)
+            {
+                self.invite_states
+                    .insert(row.invite.link.secret, InviteState::Asked { name: None, words: None });
+                self.asked.insert(row.invite.link.secret, row);
+            }
+        }
+    }
+
+    pub fn connection_secret(&self) -> ConnectionSecret {
+        self.keys.connection()
+    }
+
+    pub fn device_key(&self) -> SecretKey {
+        self.device.clone()
+    }
+
+    /// Whom to stay connected to.
+    pub fn wanted(&self) -> BTreeSet<ConnectionKey> {
+        let mine = self.keys.connection().public();
+        self.attics
+            .known
+            .iter()
+            .chain(self.hints.values())
+            .copied()
+            .filter(|key| *key != mine)
+            .collect()
+    }
+
+    pub fn take_effects(&mut self) -> Effects {
+        std::mem::take(&mut self.out)
+    }
+
+    // Storage
+
+    fn put(&mut self, key: impl Into<Vec<u8>>, value: &impl serde::Serialize) {
+        self.out.puts.push((key.into(), rows::encode(value)));
+    }
+
+    fn save_me(&mut self) {
+        if let Some(me) = &self.me {
+            self.out.puts.push((rows::ME.into(), rows::encode(me)));
+        }
+    }
+
+    fn save_attics(&mut self) {
+        self.out.puts.push((rows::ATTICS.into(), rows::encode(&self.attics)));
+    }
+
+    // Commands
+
+    pub fn command(&mut self, command: Command, now_ms: u64) {
+        self.now = now_ms;
+        match command {
+            Command::CreatePerson { name, device_label } => {
+                self.create_person(name.trim(), device_label)
+            }
+            Command::AddThisDevice { words, attic_link, device_label } => {
+                self.add_this_device(&words, attic_link.as_deref(), device_label);
+            }
+            Command::WordsSaved => {
+                if let Some(me) = &mut self.me {
+                    me.words = None;
+                }
+                self.save_me();
+                if let Some(link) = self.waiting_link.take() {
+                    self.open_link(&link);
+                }
+            }
+            Command::Invite => self.invite(),
+            Command::CancelInvite(InviteId(id)) => self.cancel_invite(id),
+            Command::OpenLink(link) => self.open_link(&link),
+            Command::WordsMatch { invite, matches } => self.words_match(invite.0, matches),
+            Command::Send { conversation, text } => {
+                let text = text.trim();
+                if text.len() > MAX_TEXT {
+                    self.problem =
+                        Some("This message is too long. Please send it in parts.".into());
+                } else if !text.is_empty() {
+                    self.say(RoomId(conversation.0), &Payload::Text(text.into()));
+                }
+            }
+            Command::Delete { conversation, message } => {
+                let (id, message) = (RoomId(conversation.0), RecordHash(message.0));
+                let me = self.me.as_ref().map(|me| me.person);
+                if let (Some(me), Some(room)) = (me, self.rooms.get(&id))
+                    && room.chat.can_delete(me, message)
+                {
+                    self.say(id, &Payload::Delete(message));
+                }
+            }
+            Command::MarkRead(ConversationId(id)) => self.mark_read(RoomId(id)),
+            Command::EnablePush { endpoint, p256dh, auth, vapid_private } => {
+                let push = PushSubscription { endpoint, p256dh, auth, vapid_private };
+                self.put(rows::PUSH, &push);
+                for attic in self.connected_attics() {
+                    self.send(attic, Wire::PushSubscription(Some(push.clone())));
+                }
+                self.push = Some(push);
+            }
+            Command::DismissProblem => self.problem = None,
+            Command::Wake => self.poll(),
+        }
+        self.upkeep();
+    }
+
+    fn listed_device(&self, label: String) -> ListedDevice {
+        let label = label.chars().take(24).collect();
+        ListedDevice { device: self.device.device(), seal_key: self.seal.public(), label }
+    }
+
+    fn create_person(&mut self, name: &str, label: String) {
+        if self.me.is_some() || name.is_empty() {
+            return;
+        }
+        let entropy = random();
+        let words = Words::new(entropy);
+        let recovery = SealSecret::from_seed(words.recovery_secret()).public();
+        let Some(list) = first_list(&words, recovery, self.listed_device(label)) else { return };
+        let person = words.approval_key().person();
+        self.me = Some(Me {
+            person,
+            list: list.clone(),
+            list_box: words.mailbox(),
+            words: Some(entropy),
+            recovery: None,
+        });
+        self.save_me();
+        self.adding = None;
+        self.out.deletes.push(rows::ADDING.into());
+
+        let own = RoomId::own(person);
+        self.rooms.insert(own, Room::new(own, person, None));
+        self.start_room(own, Create { random: random(), members: vec![list] });
+        self.name = name.chars().take(40).collect();
+        self.tell_own(&Own::Name(self.name.clone()));
+        for attic in self.attics.known.clone() {
+            self.tell_own(&Own::Attic(attic));
+        }
+        self.greet_all();
+    }
+
+    /// Writes the first two entries: who belongs to the room, and its key.
+    fn start_room(&mut self, id: RoomId, create: Create) {
+        if let Some(body) = Control::Create(create).to_body() {
+            self.write(id, body);
+        }
+        let key = RoomKey::new(random());
+        let body = self
+            .rooms
+            .get(&id)
+            .and_then(|room| room.key_body(&key, self.device.device(), &room.members.seal_keys()));
+        if let Some(body) = body {
+            self.write(id, body);
+        }
+    }
+
+    fn add_this_device(&mut self, words: &str, attic_link: Option<&str>, label: String) {
+        if self.me.is_some() {
+            return;
+        }
+        if Words::parse(words).is_none() {
+            self.problem = Some(
+                "These are not 24 correct words. Please check the spelling and the order.".into(),
+            );
+            return;
+        }
+        match attic_link.map(Link::parse) {
+            Some(Some(Link::Attic(link))) => self.learn_attic(ConnectionKey(link.attic)),
+            Some(Some(Link::Invite(link))) => self.learn_attic(ConnectionKey(link.attic)),
+            Some(None) => {
+                self.problem = Some("This attic link is not complete.".into());
+                return;
+            }
+            None => {}
+        }
+        if self.attics.known.is_empty() {
+            self.problem = Some(NO_ATTIC.into());
+            return;
+        }
+        self.problem = None;
+        let adding =
+            Adding { words: Words::parse(words).map(|w| w.entropy()).unwrap_or_default(), label };
+        self.put(rows::ADDING, &adding);
+        self.adding = Some(adding);
+        self.adding_since = Some(self.now);
+        self.poll();
+    }
+
+    /// Reads the person's device list from an attic and signs the next one with this device.
+    fn finish_adding(&mut self, list_blobs: &[Vec<u8>]) {
+        let Some(adding) = &self.adding else { return };
+        let words = Words::new(adding.words);
+        let (person, mailbox) = (words.approval_key().person(), words.mailbox());
+        let newest = newest_list(&mailbox, list_blobs, person);
+        let Some((current, _)) = newest else { return };
+        let Some(list) = add_device(&words, &current, self.listed_device(adding.label.clone()))
+        else {
+            self.stop_adding("This device could not be added. You may have too many devices.");
+            return;
+        };
+        self.me = Some(Me {
+            person,
+            list,
+            list_box: mailbox,
+            words: None,
+            recovery: Some(words.recovery_secret()),
+        });
+        self.save_me();
+        self.adding = None;
+        self.adding_since = None;
+        self.out.deletes.push(rows::ADDING.into());
+        let own = RoomId::own(person);
+        self.rooms.insert(own, Room::new(own, person, None));
+        self.greet_all();
+    }
+
+    fn stop_adding(&mut self, why: &str) {
+        self.adding = None;
+        self.adding_since = None;
+        self.out.deletes.push(rows::ADDING.into());
+        self.problem = Some(why.into());
+    }
+
+    fn invite(&mut self) {
+        let Some(me) = &self.me else { return };
+        // The newest one is the person's own choice; the built-in one comes first in the list.
+        let Some(attic) = self.attics.known.last().copied() else {
+            self.problem = Some(NO_ATTIC.into());
+            return;
+        };
+        let link = InviteLink { from: me.person, attic: attic.0, secret: random() };
+        let card = Card { name: self.name.clone(), devices: me.list.clone() };
+        let url = Link::Invite(link.clone()).to_url(&self.config.site);
+        let id = link.secret;
+        let row = InvitedRow { invite: Invited::new(link, card, random(), self.now), finish: None };
+        self.put(rows::key(rows::INVITED, &id), &row);
+        self.invited.insert(id, row);
+        self.invite_states.insert(id, InviteState::Link(url));
+        self.poll();
+    }
+
+    fn cancel_invite(&mut self, id: [u8; 32]) {
+        self.invite_states.remove(&id);
+        if self.asked.remove(&id).is_some() {
+            self.out.deletes.push(rows::key(rows::ASKED, &id));
+        }
+        if self.invited.get(&id).is_some_and(|row| row.finish.is_none()) {
+            self.finish_invite(id, None);
+        }
+    }
+
+    fn open_link(&mut self, text: &str) {
+        let Some(link) = Link::parse(text) else {
+            self.problem = Some("This is not a complete loft link.".into());
+            return;
+        };
+        let ready = self.me.as_ref().is_some_and(|me| me.words.is_none());
+        if !ready {
+            // Already useful: a new device can then find its person there.
+            let (Link::Invite(InviteLink { attic, .. })
+            | Link::Attic(loft_people::AtticLink { attic, .. })) = &link;
+            self.learn_attic(ConnectionKey(*attic));
+            self.waiting_link = Some(text.into());
+            return;
+        }
+        let Some(me) = &self.me else { return };
+        match link {
+            Link::Attic(link) => {
+                self.learn_attic(ConnectionKey(link.attic));
+                if !self.attics.claims.contains(&link) {
+                    self.attics.claims.push(link);
+                }
+                self.save_attics();
+                self.claim();
+            }
+            Link::Invite(link) if link.from == me.person => {
+                self.problem =
+                    Some("This is your own invite link. Send it to the other person.".into());
+            }
+            Link::Invite(link) => {
+                if self.asked.contains_key(&link.secret) {
+                    return;
+                }
+                let card = Card { name: self.name.clone(), devices: me.list.clone() };
+                let id = link.secret;
+                self.learn_attic(ConnectionKey(link.attic));
+                let row = AskedRow { invite: Asked::new(link, card, random(), self.now) };
+                self.put(rows::key(rows::ASKED, &id), &row);
+                self.asked.insert(id, row);
+                self.invite_states.insert(id, InviteState::Asked { name: None, words: None });
+                self.poll();
+            }
+        }
+    }
+
+    fn words_match(&mut self, id: [u8; 32], matches: bool) {
+        let Some(row) = self.invited.get_mut(&id).filter(|row| row.finish.is_none()) else {
+            return;
+        };
+        let mailbox = MailboxAddress(row.invite.link.mailbox().address());
+        let blobs =
+            self.peers.values().find_map(|p| p.mail.get(&mailbox)).cloned().unwrap_or_default();
+        let Progress::Compare { other, .. } = row.invite.step(&blobs) else {
+            self.problem = Some("loft is not connected. Please try again in a moment.".into());
+            return;
+        };
+        if !matches {
+            self.invite_states.insert(
+                id,
+                InviteState::Ended("The words were different, so someone else may have opened the link. Nobody was added. Please make a new link and send it another way.".into()),
+            );
+            self.finish_invite(id, None);
+            return;
+        }
+        let (Some(me), Some(theirs)) = (&self.me, other.devices.open()) else { return };
+        let create =
+            Create { random: random(), members: vec![me.list.clone(), other.devices.clone()] };
+        let (Some(room), person) = (create.room(), me.person) else { return };
+        self.rooms.insert(room, Room::new(room, person, Some(theirs.person)));
+        self.start_room(room, create);
+        self.tell_own(&Own::Conversation { room, with: theirs.person });
+        self.invite_states.remove(&id);
+        self.finish_invite(id, Some(room));
+        self.offer_room(room);
+    }
+
+    fn finish_invite(&mut self, id: [u8; 32], room: Option<RoomId>) {
+        let Some(row) = self.invited.get_mut(&id) else { return };
+        row.finish = row.invite.finish(room);
+        self.out.puts.push((rows::key(rows::INVITED, &id), rows::encode(row)));
+        self.poll();
+    }
+
+    fn mark_read(&mut self, id: RoomId) {
+        let Some(room) = self.rooms.get_mut(&id) else { return };
+        if !room.has_unread() {
+            return;
+        }
+        let have = room.log.have();
+        if room.read.merge(&have) {
+            self.dirty.insert(id);
+            self.tell_own(&Own::Read { room: id, have });
+        }
+    }
+
+    // Writing
+
+    fn say(&mut self, id: RoomId, payload: &Payload) {
+        let Some(plain) = payload.to_bytes() else { return };
+        self.write_sealed(id, &plain);
+    }
+
+    fn tell_own(&mut self, own: &Own) {
+        if let Some(me) = &self.me {
+            self.write_sealed(RoomId::own(me.person), &rows::encode(own));
+        }
+    }
+
+    fn write_sealed(&mut self, id: RoomId, plain: &[u8]) {
+        let body =
+            self.rooms.get(&id).and_then(|room| room.seal(self.device.device(), plain, random()));
+        if let Some(body) = body {
+            self.write(id, body);
+        }
+    }
+
+    fn write(&mut self, id: RoomId, body: Body) {
+        let entry =
+            self.rooms.get(&id).and_then(|room| room.log.next(&self.device, self.now, body));
+        if let Some(entry) = entry {
+            self.insert(id, entry);
+        }
+    }
+
+    /// Adds an entry from here or from outside, stores what became valid and passes it on.
+    fn insert(&mut self, id: RoomId, entry: loft_data::Entry) {
+        let secrets = self.secrets();
+        let Some(room) = self.rooms.get_mut(&id) else { return };
+        let before = room.log.entries().len() as u64;
+        let Ok(accepted) = room.insert(entry, &secrets) else { return };
+        if accepted.is_empty() {
+            return;
+        }
+        for (index, entry) in (before..).zip(&accepted) {
+            self.out.puts.push((rows::entry(id, index), rows::encode(entry.signed())));
+        }
+        self.dirty.insert(id);
+        self.pass_on(id);
+    }
+
+    fn secrets(&self) -> Vec<SealSecret> {
+        let recovery = self.me.as_ref().and_then(|me| me.recovery).map(SealSecret::from_seed);
+        [self.seal.clone()].into_iter().chain(recovery).collect()
+    }
+
+    /// Learns from the own room, and writes what other devices still need.
+    fn upkeep(&mut self) {
+        self.apply_own();
+        self.learn_own_list();
+        if let Some(me) = self.me.take() {
+            let ids: Vec<_> = self.rooms.keys().copied().collect();
+            for id in ids {
+                // Each round fixes one thing. The limit only guards against a mistake here.
+                for _ in 0..20 {
+                    let body = self
+                        .rooms
+                        .get_mut(&id)
+                        .and_then(|r| r.upkeep(&me, &self.device, &self.name, random()));
+                    let Some(body) = body else { break };
+                    self.write(id, body);
+                }
+            }
+            self.me = Some(me);
+        }
+        self.forget_recovery();
+    }
+
+    /// Another device of this person may have written a newer device list into a room.
+    fn learn_own_list(&mut self) {
+        let Some(me) = &mut self.me else { return };
+        let Some(mut mine) = me.list.open() else { return };
+        let mut changed = false;
+        for (list, signed) in self.rooms.values().filter_map(|room| room.members.list(me.person)) {
+            if list.follows(&mine) {
+                (mine, me.list, changed) = (list.clone(), signed.clone(), true);
+            }
+        }
+        if changed {
+            self.save_me();
+        }
+    }
+
+    fn apply_own(&mut self) {
+        let Some(me) = self.me.as_ref().map(|me| me.person) else { return };
+        let own = self.rooms.get_mut(&RoomId::own(me)).map(Room::take_own).unwrap_or_default();
+        for event in own {
+            match event {
+                Own::Name(name) => self.name = name,
+                Own::Attic(attic) => self.learn_attic(attic),
+                Own::Conversation { room, with } => {
+                    if with != me && !self.rooms.contains_key(&room) {
+                        self.rooms.insert(room, Room::new(room, me, Some(with)));
+                        self.offer_room(room);
+                    }
+                }
+                Own::Read { room, have } => {
+                    if let Some(r) = self.rooms.get_mut(&room)
+                        && r.read.merge(&have)
+                    {
+                        self.dirty.insert(room);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Drops the recovery secret once this device has its own copy of every key.
+    fn forget_recovery(&mut self) {
+        let seal = self.seal.public();
+        let done = self.rooms.values().all(|room| room.is_open_for(seal));
+        if let Some(me) = &mut self.me
+            && me.recovery.is_some()
+            && done
+        {
+            me.recovery = None;
+            self.save_me();
+        }
+    }
+
+    fn learn_attic(&mut self, attic: ConnectionKey) {
+        if self.attics.known.contains(&attic) {
+            return;
+        }
+        self.attics.known.push(attic);
+        self.save_attics();
+        if self.rooms.values().any(|room| room.with.is_none() && room.can_write()) {
+            self.tell_own(&Own::Attic(attic));
+        }
+        // It may be connected already, as a stranger.
+        let connected: Vec<_> =
+            self.peers.iter().filter(|(_, p)| p.key == attic).map(|(d, _)| *d).collect();
+        for device in connected {
+            self.greet(device);
+        }
+    }
+
+    // Peers
+
+    pub fn connected(&mut self, peer: Peer, now_ms: u64) {
+        self.now = now_ms;
+        let state = PeerState {
+            key: peer.connection_key,
+            person: None,
+            sent: HashMap::new(),
+            has: HashMap::new(),
+            mail: HashMap::new(),
+        };
+        self.peers.insert(peer.device, state);
+        self.greet(peer.device);
+        self.upkeep();
+    }
+
+    pub fn disconnected(&mut self, device: DeviceId) {
+        if let Some(person) = self.peers.remove(&device).and_then(|p| p.person) {
+            self.dirty.extend(self.rooms.values().filter(|r| r.with == Some(person)).map(Room::id));
+        }
+    }
+
+    fn is_attic(&self, device: DeviceId) -> bool {
+        self.peers.get(&device).is_some_and(|p| self.attics.known.contains(&p.key))
+    }
+
+    fn connected_attics(&self) -> Vec<DeviceId> {
+        self.peers.keys().copied().filter(|device| self.is_attic(*device)).collect()
+    }
+
+    fn send(&mut self, to: DeviceId, message: Wire) {
+        self.out.sends.push((to, message));
+    }
+
+    fn greet_all(&mut self) {
+        for device in self.peers.keys().copied().collect::<Vec<_>>() {
+            self.greet(device);
+        }
+    }
+
+    fn greet(&mut self, device: DeviceId) {
+        if let Some(me) = &self.me {
+            let devices = me.list.clone();
+            self.send(device, Wire::Introduce { devices });
+        }
+        if self.is_attic(device) {
+            self.claim();
+            if let Some(push) = self.push.clone() {
+                self.send(device, Wire::PushSubscription(Some(push)));
+            }
+            if let Some(me) = &self.me {
+                let address = MailboxAddress(me.list_box.address());
+                self.read_mail(device, address);
+            }
+            self.poll();
+        }
+        self.send_have(device);
+    }
+
+    fn claim(&mut self) {
+        for link in self.attics.claims.clone() {
+            let attic = self.peers.iter().find(|(_, p)| p.key.0 == link.attic).map(|(d, _)| *d);
+            if let Some(attic) = attic
+                && self.me.is_some()
+            {
+                self.send(attic, Wire::Claim { secret: ClaimSecret(link.secret) });
+            }
+        }
+    }
+
+    /// May this peer know about this room?
+    fn shares(&self, device: DeviceId, room: &Room) -> bool {
+        let Some(me) = self.me.as_ref().map(|me| me.person) else { return false };
+        self.is_attic(device)
+            || match self.peers.get(&device).and_then(|p| p.person) {
+                Some(person) if person == me => true,
+                Some(person) => room.with == Some(person),
+                None => false,
+            }
+    }
+
+    fn send_have(&mut self, device: DeviceId) {
+        let rooms: Vec<_> = self
+            .rooms
+            .values()
+            .filter(|r| self.shares(device, r))
+            .map(|r| (r.id(), r.log.have()))
+            .collect();
+        if !rooms.is_empty() {
+            self.send(device, Wire::Have { rooms });
+        }
+    }
+
+    /// Tells everyone who shares this room what is here. That also asks for what is missing.
+    fn offer_room(&mut self, id: RoomId) {
+        let Some(room) = self.rooms.get(&id) else { return };
+        let have = room.log.have();
+        let to: Vec<_> =
+            self.peers.keys().copied().filter(|device| self.shares(*device, room)).collect();
+        for device in to {
+            self.send(device, Wire::Have { rooms: vec![(id, have.clone())] });
+        }
+    }
+
+    /// Sends new entries to everyone who asked for this room.
+    fn pass_on(&mut self, id: RoomId) {
+        for device in self.peers.keys().copied().collect::<Vec<_>>() {
+            self.send_missing(device, id);
+        }
+    }
+
+    fn send_missing(&mut self, device: DeviceId, id: RoomId) {
+        let Some(room) = self.rooms.get(&id) else { return };
+        if !self.shares(device, room) {
+            return;
+        }
+        let Some(sent) = self.peers.get_mut(&device).and_then(|p| p.sent.get_mut(&id)) else {
+            return;
+        };
+        let entries: Vec<_> = room.log.missing(sent).map(|e| e.signed().clone()).collect();
+        sent.merge(&room.log.have());
+        self.out.sends.extend(Wire::entries(id, entries).map(|m| (device, m)));
+    }
+
+    pub fn message(&mut self, from: DeviceId, message: Wire, now_ms: u64) {
+        self.now = now_ms;
+        match message {
+            Wire::Introduce { devices } => self.introduced(from, &devices),
+            Wire::Have { rooms } => {
+                for (id, have) in rooms {
+                    self.peer_has(from, id, have);
+                }
+            }
+            Wire::Entries { room: id, entries } => {
+                if self.rooms.get(&id).is_none_or(|room| !self.shares(from, room)) {
+                    return;
+                }
+                for entry in entries.into_iter().filter_map(|e| e.open()) {
+                    // The sender has it, so it must not come back to them.
+                    let (device, seq) = (entry.header().device, entry.header().seq);
+                    if let Some(sent) = self.peers.get_mut(&from).and_then(|p| p.sent.get_mut(&id))
+                    {
+                        let count = sent.0.entry(device).or_default();
+                        if *count == seq {
+                            *count += 1;
+                        }
+                    }
+                    self.insert(id, entry);
+                }
+                let have = self.rooms.get(&id).map(|room| room.log.have()).unwrap_or_default();
+                self.upkeep();
+                self.send(from, Wire::Have { rooms: vec![(id, have)] });
+            }
+            Wire::Receipts { room, stored } => {
+                if self.is_attic(from) {
+                    self.mark(room, |marks| marks.delivered.merge(&stored));
+                }
+            }
+            Wire::MailboxBlobs { address, from: start, blobs } => {
+                self.mail(from, address, start, blobs)
+            }
+            Wire::MailboxAppended { address, stored } => {
+                if stored {
+                    self.read_mail(from, address);
+                } else {
+                    self.problem = Some("The attic has no space for this invite. Please try again later.".into());
+                }
+            }
+            Wire::Claimed { accepted } => {
+                let key = self.peers.get(&from).map(|p| p.key.0);
+                let before = self.attics.claims.len();
+                self.attics.claims.retain(|link| Some(link.attic) != key);
+                if self.attics.claims.len() != before {
+                    self.save_attics();
+                    if !accepted {
+                        self.problem = Some("This attic already belongs to someone.".into());
+                    }
+                    self.send_have(from);
+                }
+            }
+            Wire::SharePeers { peers } => self.learn_hints(from, &peers),
+            // Only an attic answers these.
+            Wire::MailboxAppend { .. }
+            | Wire::MailboxRead { .. }
+            | Wire::Claim { .. }
+            | Wire::PushSubscription(_) => {}
+        }
+        self.upkeep();
+    }
+
+    fn introduced(&mut self, from: DeviceId, signed: &SignedDeviceList) {
+        let Some(list) = signed.open().filter(|list| list.contains(from)) else { return };
+        let Some(me) = &mut self.me else { return };
+        if list.person == me.person {
+            if me.list.open().is_some_and(|mine| list.follows(&mine)) {
+                me.list = signed.clone();
+                self.save_me();
+            }
+        } else if !self.rooms.values().any(|room| room.with == Some(list.person)) {
+            return;
+        }
+        if let Some(peer) = self.peers.get_mut(&from) {
+            peer.person = Some(list.person);
+        }
+        self.dirty
+            .extend(self.rooms.values().filter(|r| r.with == Some(list.person)).map(Room::id));
+        self.send_have(from);
+    }
+
+    fn peer_has(&mut self, from: DeviceId, id: RoomId, have: Have) {
+        let Some(room) = self.rooms.get(&id) else { return };
+        if !self.shares(from, room) {
+            return;
+        }
+        let with = room.with;
+        if self.is_attic(from) {
+            self.mark(id, |marks| marks.in_attic.merge(&have));
+        } else if with.is_some() && self.peers.get(&from).and_then(|p| p.person) == with {
+            self.mark(id, |marks| marks.delivered.merge(&have));
+        }
+        let Some(peer) = self.peers.get_mut(&from) else { return };
+        // What was already sent on this connection is on its way and is not sent twice.
+        peer.sent.entry(id).or_default().merge(&have);
+        // The other side may have ignored an earlier `Have`, because it did not know this device
+        // yet. Asking again only after news keeps two devices from answering each other forever.
+        let before = peer.has.insert(id, have.clone());
+        let mine = self.rooms.get(&id).map(|room| room.log.have()).unwrap_or_default();
+        self.send_missing(from, id);
+        // The first question always gets an answer: without it the other side sends nothing.
+        if before.as_ref().is_none_or(|before| *before != have && mine.lacks(&have)) {
+            self.send(from, Wire::Have { rooms: vec![(id, mine)] });
+        }
+    }
+
+    fn mark(&mut self, id: RoomId, change: impl FnOnce(&mut Marks) -> bool) {
+        let Some(room) = self.rooms.get_mut(&id) else { return };
+        if change(&mut room.marks) {
+            self.out.puts.push((rows::key(rows::MARKS, &id.0), rows::encode(&room.marks)));
+            self.dirty.insert(id);
+        }
+    }
+
+    fn learn_hints(&mut self, from: DeviceId, peers: &[Peer]) {
+        if !self.is_attic(from) {
+            return;
+        }
+        let mine = self.device.device();
+        let mut changed = false;
+        for peer in peers.iter().filter(|p| p.device != mine) {
+            let known =
+                self.rooms.values().any(|room| room.members.person_of(peer.device).is_some());
+            if known
+                && self.hints.insert(peer.device, peer.connection_key) != Some(peer.connection_key)
+            {
+                changed = true;
+            }
+        }
+        if changed {
+            self.out.puts.push((rows::HINTS.into(), rows::encode(&self.hints)));
+        }
+    }
+
+    // Mailboxes
+
+    /// Call about once a second.
+    pub fn tick(&mut self, now_ms: u64) {
+        self.now = now_ms;
+        if self.adding_since.is_some_and(|since| now_ms.saturating_sub(since) > ADD_LIMIT_MS) {
+            let why = if self.connected_attics().is_empty() {
+                "loft could not reach your attic. Please check that it is on, then try again."
+            } else {
+                "The attic does not know these words. Please check them, or use the link of your own attic."
+            };
+            self.stop_adding(why);
+        }
+        self.end_old_invites();
+        if now_ms.saturating_sub(self.last_poll) >= POLL_MS {
+            self.poll();
+        }
+        self.upkeep();
+    }
+
+    fn end_old_invites(&mut self) {
+        let old = |made: u64| self.now.saturating_sub(made) > INVITE_LIFE_MS;
+        let invited: Vec<_> = self
+            .invited
+            .iter()
+            .filter(|(_, r)| old(r.invite.made_at_ms))
+            .map(|(id, _)| *id)
+            .collect();
+        let asked: Vec<_> = self
+            .asked
+            .iter()
+            .filter(|(_, r)| old(r.invite.opened_at_ms))
+            .map(|(id, _)| *id)
+            .collect();
+        for id in invited {
+            self.invited.remove(&id);
+            self.out.deletes.push(rows::key(rows::INVITED, &id));
+            if self.invite_states.contains_key(&id) {
+                self.invite_states
+                    .insert(id, InviteState::Ended("This link was not used for 7 days.".into()));
+            }
+        }
+        for id in asked {
+            self.asked.remove(&id);
+            self.out.deletes.push(rows::key(rows::ASKED, &id));
+            self.invite_states
+                .insert(id, InviteState::Ended("The invite is older than 7 days.".into()));
+        }
+    }
+
+    /// Reads every mailbox in which something can be new.
+    fn poll(&mut self) {
+        self.last_poll = self.now;
+        let invites = self
+            .invited
+            .values()
+            .map(|r| &r.invite.link)
+            .chain(self.asked.values().map(|r| &r.invite.link));
+        let mut boxes: Vec<_> = invites
+            .map(|link| (Some(link.attic), MailboxAddress(link.mailbox().address())))
+            .collect();
+        if let Some(adding) = &self.adding {
+            boxes.push((None, MailboxAddress(Words::new(adding.words).mailbox().address())));
+        }
+        for device in self.connected_attics() {
+            let key = self.peers.get(&device).map(|p| p.key.0);
+            for (attic, address) in &boxes {
+                if attic.is_none() || *attic == key {
+                    self.read_mail(device, *address);
+                }
+            }
+        }
+    }
+
+    fn read_mail(&mut self, device: DeviceId, address: MailboxAddress) {
+        let from = self.peers.get(&device).and_then(|p| p.mail.get(&address)).map_or(0, Vec::len);
+        self.send(
+            device,
+            Wire::MailboxRead { address, from: u32::try_from(from).unwrap_or(u32::MAX) },
+        );
+    }
+
+    fn mail(&mut self, from: DeviceId, address: MailboxAddress, start: u32, blobs: Vec<Vec<u8>>) {
+        if !self.is_attic(from) {
+            return;
+        }
+        let Some(peer) = self.peers.get_mut(&from) else { return };
+        let known = peer.mail.entry(address).or_default();
+        if known.len() != start as usize {
+            // The answer to an older question.
+            return;
+        }
+        if !blobs.is_empty() {
+            known.extend(blobs);
+            // There may be more than fits into one answer. The next, empty answer ends this.
+            self.read_mail(from, address);
+            return;
+        }
+        let blobs = known.clone();
+        if let Some(blob) = self.unposted_list(address, &blobs) {
+            self.send(from, Wire::MailboxAppend { address, blob });
+        }
+        if self
+            .adding
+            .as_ref()
+            .is_some_and(|a| Words::new(a.words).mailbox().address() == address.0)
+        {
+            self.finish_adding(&blobs);
+        }
+        let find = |link: &InviteLink| link.mailbox().address() == address.0;
+        if let Some(id) = self.invited.iter().find(|(_, r)| find(&r.invite.link)).map(|(id, _)| *id)
+        {
+            self.step_invited(from, address, id, &blobs);
+        }
+        if let Some(id) = self.asked.iter().find(|(_, r)| find(&r.invite.link)).map(|(id, _)| *id) {
+            self.step_asked(from, address, id, &blobs);
+        }
+    }
+
+    /// The person's list, if the attic does not have the newest one.
+    fn unposted_list(&self, address: MailboxAddress, blobs: &[Vec<u8>]) -> Option<Vec<u8>> {
+        let me = self.me.as_ref().filter(|me| me.list_box.address() == address.0)?;
+        let mine = me.list.open()?;
+        let there = newest_list(&me.list_box, blobs, me.person).map_or(0, |(list, _)| list.number);
+        (there < mine.number).then(|| me.list_box.seal(&rows::encode(&me.list)))?
+    }
+
+    fn step_invited(
+        &mut self,
+        attic: DeviceId,
+        address: MailboxAddress,
+        id: [u8; 32],
+        blobs: &[Vec<u8>],
+    ) {
+        let Some(row) = self.invited.get_mut(&id) else { return };
+        if let Some(finish) = &row.finish {
+            if blobs.contains(finish) {
+                self.invited.remove(&id);
+                self.out.deletes.push(rows::key(rows::INVITED, &id));
+            } else {
+                let blob = finish.clone();
+                self.send(attic, Wire::MailboxAppend { address, blob });
+            }
+            return;
+        }
+        let progress = row.invite.step(blobs);
+        self.out.puts.push((rows::key(rows::INVITED, &id), rows::encode(row)));
+        let post = match progress {
+            Progress::Waiting { post } => post,
+            Progress::Compare { other, words, post } => {
+                self.invite_states.insert(id, InviteState::Compare { name: other.name, words });
+                post
+            }
+            Progress::Broken | Progress::Declined | Progress::Accepted { .. } => {
+                self.invite_states.insert(
+                    id,
+                    InviteState::Ended(
+                        "Something was wrong with the answer. Please make a new link.".into(),
+                    ),
+                );
+                self.finish_invite(id, None);
+                None
+            }
+        };
+        if let Some(blob) = post {
+            self.send(attic, Wire::MailboxAppend { address, blob });
+        }
+    }
+
+    fn step_asked(
+        &mut self,
+        attic: DeviceId,
+        address: MailboxAddress,
+        id: [u8; 32],
+        blobs: &[Vec<u8>],
+    ) {
+        let Some(row) = self.asked.get_mut(&id) else { return };
+        let progress = row.invite.step(blobs);
+        self.out.puts.push((rows::key(rows::ASKED, &id), rows::encode(row)));
+        let ended = match progress {
+            Progress::Waiting { post } | Progress::Compare { post, .. } if post.is_some() => {
+                if let Some(blob) = post {
+                    self.send(attic, Wire::MailboxAppend { address, blob });
+                }
+                return;
+            }
+            Progress::Waiting { .. } => return,
+            Progress::Compare { other, words, .. } => {
+                self.invite_states
+                    .insert(id, InviteState::Asked { name: Some(other.name), words: Some(words) });
+                return;
+            }
+            Progress::Accepted { inviter, room } => {
+                if let Some(list) = inviter.devices.open() {
+                    self.tell_own(&Own::Conversation { room, with: list.person });
+                }
+                None
+            }
+            Progress::Declined => Some("The other person ended this invite."),
+            Progress::Broken => {
+                Some("Something was wrong with this invite. Please ask for a new link.")
+            }
+        };
+        self.asked.remove(&id);
+        self.out.deletes.push(rows::key(rows::ASKED, &id));
+        match ended {
+            Some(why) => self.invite_states.insert(id, InviteState::Ended(why.into())),
+            None => self.invite_states.remove(&id),
+        };
+    }
+
+    // Showing
+
+    pub fn snapshot(&mut self) -> Snapshot {
+        self.refresh_conversations();
+        let stage = match (&self.me, &self.adding) {
+            (Some(Me { words: Some(words), .. }), _) => Stage::SaveWords(Words::new(*words).list()),
+            (Some(_), _) => Stage::Ready,
+            (None, Some(_)) => Stage::Loading,
+            (None, None) => Stage::Welcome,
+        };
+        let mut conversations: Vec<_> = self.shown.values().cloned().collect();
+        conversations.sort_by_key(|c| {
+            (std::cmp::Reverse(c.messages.last().map_or(u64::MAX, |m| m.at_ms)), c.id.0)
+        });
+        let mine = self.device.device();
+        let devices = self
+            .me
+            .as_ref()
+            .and_then(|me| me.list.open())
+            .map(|list| list.devices)
+            .unwrap_or_default();
+        Snapshot {
+            stage,
+            my_name: self.name.clone(),
+            conversations,
+            invites: self
+                .invite_states
+                .iter()
+                .map(|(id, state)| Invite { id: InviteId(*id), state: state.clone() })
+                .collect(),
+            devices: devices
+                .into_iter()
+                .map(|d| Device { id: d.device.0, label: d.label, this_one: d.device == mine })
+                .collect(),
+            attic: if self.attics.known.is_empty() {
+                Attic::None
+            } else if self.connected_attics().is_empty() {
+                Attic::Away
+            } else {
+                Attic::Connected
+            },
+            online: !self.peers.is_empty(),
+            problem: self.problem.clone(),
+        }
+    }
+
+    fn refresh_conversations(&mut self) {
+        let Some(me) = self.me.as_ref().map(|me| me.person) else { return };
+        for id in std::mem::take(&mut self.dirty) {
+            let Some((room, with)) = self.rooms.get(&id).and_then(|r| Some((r, r.with?))) else {
+                continue;
+            };
+            // Its first entries have not arrived.
+            if room.log.entries().is_empty() {
+                continue;
+            }
+            let name = room.chat.name(with).unwrap_or("New conversation").to_owned();
+            let mut unread = 0;
+            let messages = room
+                .chat
+                .messages()
+                .map(|m| {
+                    let mine = m.author == me;
+                    let place = room.place(m.position.hash);
+                    let in_ =
+                        |have: &Have| place.is_some_and(|(device, seq)| have.includes(device, seq));
+                    unread += usize::from(room.is_unread(m));
+                    Message {
+                        id: MessageId(m.position.hash.0),
+                        author: if mine { self.name.clone() } else { name.clone() },
+                        mine,
+                        at_ms: m.at_ms,
+                        content: match &m.content {
+                            ChatContent::Text(text) => Content::Text(text.clone()),
+                            ChatContent::Deleted => Content::Deleted,
+                            ChatContent::Locked => Content::Locked,
+                            ChatContent::Unknown => Content::Unknown,
+                        },
+                        delivery: mine.then(|| {
+                            if in_(&room.marks.delivered) {
+                                Delivery::Delivered
+                            } else if in_(&room.marks.in_attic) {
+                                Delivery::InAttic
+                            } else {
+                                Delivery::Waiting
+                            }
+                        }),
+                    }
+                })
+                .collect();
+            let here = self.peers.values().any(|p| p.person == Some(with));
+            self.out.puts.push((
+                rows::key(rows::PUSH_ROOM, &id.0),
+                rows::encode(&room.push_room(name.clone())),
+            ));
+            let shown = Conversation {
+                id: ConversationId(id.0),
+                name,
+                unread,
+                here,
+                messages: Arc::new(messages),
+            };
+            self.shown.insert(id, Arc::new(shown));
+        }
+    }
+}
+
+/// The newest valid list of `person` in a mailbox.
+fn newest_list(
+    mailbox: &Mailbox,
+    blobs: &[Vec<u8>],
+    person: PersonId,
+) -> Option<(loft_data::DeviceList, SignedDeviceList)> {
+    blobs
+        .iter()
+        .filter_map(|blob| {
+            let signed: SignedDeviceList = rows::decode(&mailbox.open(blob)?)?;
+            Some((signed.open().filter(|list| list.person == person)?, signed))
+        })
+        .max_by_key(|(list, _)| list.number)
+}

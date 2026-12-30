@@ -15,6 +15,10 @@ impl Words {
         Self(random)
     }
 
+    pub fn entropy(&self) -> [u8; 32] {
+        self.0
+    }
+
     /// Accepts any case and spacing. `None` for a wrong word, count or checksum.
     pub fn parse(text: &str) -> Option<Self> {
         let text = text.split_whitespace().map(str::to_lowercase).collect::<Vec<_>>().join(" ");

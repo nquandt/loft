@@ -25,6 +25,7 @@ getrandom = { version = "0.4", features = ["wasm_js"] }
 iroh = { version = "1.7", default-features = false, features = ["tls-ring"] }
 iroh-relay = { version = "1.7", default-features = false }
 hpke = { version = "0.15", default-features = false, features = ["alloc", "chacha", "x25519", "getrandom"] }
+loft-attic = { path = "crates/loft-attic" }
 loft-chat = { path = "crates/loft-chat" }
 loft-client = { path = "crates/loft-client" }
 loft-data = { path = "crates/loft-data" }
@@ -47,6 +48,16 @@ unsafe_code = "forbid"
 
 [profile.dev]
 debug = "line-tables-only"
+
+# Signatures are very slow without optimization, and the tests make many.
+[profile.dev.package.curve25519-dalek]
+opt-level = 3
+
+[profile.dev.package.ed25519-dalek]
+opt-level = 3
+
+[profile.dev.package.sha2]
+opt-level = 3
 
 # The web app: small before fast.
 [profile.web]

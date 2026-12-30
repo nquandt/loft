@@ -16,6 +16,22 @@ impl Have {
     pub fn includes(&self, device: DeviceId, seq: u64) -> bool {
         self.0.get(&device).is_some_and(|count| seq < *count)
     }
+
+    /// Does `other` have something that is missing here?
+    pub fn lacks(&self, other: &Have) -> bool {
+        other.0.iter().any(|(device, count)| self.0.get(device).is_none_or(|mine| mine < count))
+    }
+
+    /// Adds what `other` has. Returns whether anything was new.
+    pub fn merge(&mut self, other: &Have) -> bool {
+        let mut changed = false;
+        for (device, count) in &other.0 {
+            let mine = self.0.entry(*device).or_default();
+            changed |= count > mine;
+            *mine = (*mine).max(*count);
+        }
+        changed
+    }
 }
 
 #[derive(Debug)]

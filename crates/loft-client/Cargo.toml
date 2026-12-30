@@ -8,4 +8,14 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+getrandom.workspace = true
+loft-chat.workspace = true
+loft-data.workspace = true
+loft-log.workspace = true
+loft-net.workspace = true
+loft-people.workspace = true
+loft-rules.workspace = true
+loft-seal.workspace = true
+postcard.workspace = true
+serde.workspace = true
 tokio.workspace = true

@@ -1,0 +1,240 @@
+//! One room with everything that is known about it.
+
+use std::collections::{BTreeSet, HashMap, HashSet};
+
+use loft_chat::{Conversation, Opened, Payload};
+use loft_data::{
+    Body, Control, DeviceId, Entry, KeyId, PersonId, Position, RecordHash, RoomId, SealKey,
+    SecretKey,
+};
+use loft_log::{Have, Refused, RoomLog};
+use loft_net::ConnectionKey;
+use loft_rules::{Members, history_order};
+use loft_seal::{RoomKey, SealSecret, Sealed};
+use serde::{Deserialize, Serialize};
+
+use crate::rows::{self, Marks, Me, PushRoom};
+
+/// What is inside a sealed entry of a person's own room. Add new kinds only at the end.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum Own {
+    Name(String),
+    Attic(ConnectionKey),
+    Conversation { room: RoomId, with: PersonId },
+    Read { room: RoomId, have: Have },
+}
+
+pub struct Room {
+    pub log: RoomLog,
+    pub members: Members,
+    pub chat: Conversation,
+    pub marks: Marks,
+    pub read: Have,
+    /// The other person. `None` for the own room.
+    pub with: Option<PersonId>,
+    me: PersonId,
+    keys: HashMap<KeyId, (Position, RoomKey)>,
+    /// To whom each key is sealed already.
+    covered: HashMap<KeyId, BTreeSet<SealKey>>,
+    locked: Vec<Entry>,
+    places: HashMap<RecordHash, (DeviceId, u64)>,
+    own: Vec<Own>,
+}
+
+impl Room {
+    pub fn new(id: RoomId, me: PersonId, with: Option<PersonId>) -> Self {
+        Self {
+            log: RoomLog::new(id),
+            members: Members::default(),
+            chat: Conversation::default(),
+            marks: Marks::default(),
+            read: Have::default(),
+            with,
+            me,
+            keys: HashMap::new(),
+            covered: HashMap::new(),
+            locked: Vec::new(),
+            places: HashMap::new(),
+            own: Vec::new(),
+        }
+    }
+
+    pub fn id(&self) -> RoomId {
+        self.log.room()
+    }
+
+    /// Returns the entries that must be stored.
+    pub fn insert(&mut self, entry: Entry, secrets: &[SealSecret]) -> Result<Vec<Entry>, Refused> {
+        let (members, me, with) = (&mut self.members, self.me, self.with);
+        let accepted = self.log.insert(entry, |entry| {
+            if members.people().next().is_some() {
+                return members.allow(entry);
+            }
+            // The beginning must name exactly the people that this room is for.
+            let mut first = Members::default();
+            let expected: BTreeSet<_> = [Some(me), with].into_iter().flatten().collect();
+            let right = first.allow(entry) && first.people().collect::<BTreeSet<_>>() == expected;
+            if right {
+                *members = first;
+            }
+            right
+        })?;
+        for entry in &accepted {
+            self.places.insert(entry.hash(), (entry.header().device, entry.header().seq));
+            self.apply(entry, secrets);
+        }
+        Ok(accepted)
+    }
+
+    fn apply(&mut self, entry: &Entry, secrets: &[SealSecret]) {
+        let header = entry.header();
+        match header.body.kind {
+            Body::CONTROL => {
+                let Some(Control::Key { id, sealed }) = Control::from_body(&header.body) else {
+                    return;
+                };
+                self.covered.entry(id).or_default().extend(sealed.iter().map(|s| s.to));
+                let position = entry.position();
+                if let Some((first, _)) = self.keys.get_mut(&id) {
+                    if history_order(&position, first).is_lt() {
+                        *first = position;
+                    }
+                    return;
+                }
+                let key = secrets.iter().find_map(|secret| {
+                    RoomKey::open_from(self.log.room(), header.device, id, &sealed, secret)
+                });
+                if let Some(key) = key {
+                    self.keys.insert(id, (position, key));
+                    for entry in std::mem::take(&mut self.locked) {
+                        self.apply(&entry, secrets);
+                    }
+                }
+            }
+            Body::SEALED => self.apply_sealed(entry),
+            _ => {}
+        }
+    }
+
+    fn apply_sealed(&mut self, entry: &Entry) {
+        let header = entry.header();
+        let Some(author) = self.members.person_of(header.device) else { return };
+        let sealed: Option<Sealed> = rows::decode(&header.body.data);
+        let known = sealed.as_ref().and_then(|s| self.keys.get(&s.key));
+        let plain = match (&sealed, known) {
+            (Some(sealed), Some((_, key))) => key.open(header.room, header.device, sealed),
+            (Some(_), None) => {
+                self.locked.push(entry.clone());
+                if self.with.is_some() {
+                    self.chat.add(entry.position(), author, header.at_ms, Opened::Locked);
+                }
+                return;
+            }
+            (None, _) => None,
+        };
+        if self.with.is_none() {
+            self.own.extend(plain.and_then(|p| rows::decode(&p)));
+            return;
+        }
+        let opened =
+            plain.and_then(|p| Payload::from_bytes(&p)).map_or(Opened::Unknown, Opened::Payload);
+        self.chat.add(entry.position(), author, header.at_ms, opened);
+    }
+
+    /// What arrived in the own room since the last call.
+    pub fn take_own(&mut self) -> Vec<Own> {
+        std::mem::take(&mut self.own)
+    }
+
+    fn current_key(&self) -> Option<&RoomKey> {
+        self.keys.values().max_by(|(a, _), (b, _)| history_order(a, b)).map(|(_, key)| key)
+    }
+
+    pub fn can_write(&self) -> bool {
+        self.current_key().is_some()
+    }
+
+    /// Seals `plain` with the newest room key.
+    pub fn seal(&self, device: DeviceId, plain: &[u8], random: [u8; 24]) -> Option<Body> {
+        let sealed = self.current_key()?.seal(self.id(), device, plain, random)?;
+        Some(Body { kind: Body::SEALED, data: rows::encode(&sealed) })
+    }
+
+    /// A key entry for `to`.
+    pub fn key_body(&self, key: &RoomKey, author: DeviceId, to: &[SealKey]) -> Option<Body> {
+        let sealed = to.iter().filter_map(|to| key.seal_to(self.id(), author, *to)).collect();
+        Control::Key { id: key.id(), sealed }.to_body()
+    }
+
+    /// The next entry that this device should write so that everyone in the room, and every
+    /// device of `me`, has what they need. `None` when there is nothing to do.
+    pub fn upkeep(
+        &mut self,
+        me: &Me,
+        device: &SecretKey,
+        name: &str,
+        random: [u8; 24],
+    ) -> Option<Body> {
+        let (listed, _) = self.members.list(me.person)?;
+        if me.list.open().is_some_and(|mine| mine.number > listed.number) {
+            return Control::Devices(me.list.clone()).to_body();
+        }
+        let wanted = self.members.seal_keys_of(me.person);
+        for (id, (_, key)) in &self.keys {
+            let covered = self.covered.entry(*id).or_default();
+            let missing: Vec<_> =
+                wanted.iter().copied().filter(|to| !covered.contains(to)).collect();
+            if !missing.is_empty() {
+                // Marked at once, so that an invalid key is not tried again and again.
+                covered.extend(&missing);
+                let key = key.clone();
+                return self.key_body(&key, device.device(), &missing);
+            }
+        }
+        if self.with.is_some()
+            && !name.is_empty()
+            && self.can_write()
+            && self.chat.name(me.person) != Some(name)
+        {
+            return self.seal(device.device(), &Payload::Name(name.into()).to_bytes()?, random);
+        }
+        None
+    }
+
+    pub fn place(&self, message: RecordHash) -> Option<(DeviceId, u64)> {
+        self.places.get(&message).copied()
+    }
+
+    pub fn is_unread(&self, message: &loft_chat::Message) -> bool {
+        message.author != self.me
+            && message.content != loft_chat::Content::Deleted
+            && self
+                .place(message.position.hash)
+                .is_some_and(|(device, seq)| !self.read.includes(device, seq))
+    }
+
+    pub fn has_unread(&self) -> bool {
+        self.chat.messages().rev().any(|m| self.is_unread(m))
+    }
+
+    /// For the service worker.
+    pub fn push_room(&self, name: String) -> PushRoom {
+        let others = self.with.into_iter().flat_map(|p| self.members.devices(p)).collect();
+        let mut keys: Vec<_> = self.keys.iter().map(|(id, (_, key))| (*id, key.clone())).collect();
+        keys.sort_by_key(|(id, _)| *id);
+        PushRoom { name, others, keys }
+    }
+
+    /// Does every key that is used in this room open with `keys` of this device?
+    pub fn is_open_for(&self, device_seal: SealKey) -> bool {
+        let sealed_to_me: HashSet<_> = self
+            .covered
+            .iter()
+            .filter(|(_, to)| to.contains(&device_seal))
+            .map(|(id, _)| *id)
+            .collect();
+        !self.keys.is_empty()
+            && self.locked.is_empty()
+            && self.keys.keys().all(|id| sealed_to_me.contains(id))
+    }
+}
