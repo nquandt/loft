@@ -298,3 +298,57 @@ impl Room {
             && self.keys.keys().all(|id| sealed_to_me.contains(id))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use loft_chat::Content;
+    use loft_data::{Create, ListedDevice};
+    use loft_people::{Words, first_list};
+
+    use super::*;
+
+    #[test]
+    fn a_quiet_entry_shows_nothing_before_and_after_its_key_arrives() {
+        let device = SecretKey::from_seed([1; 32]);
+        let list = |n: u8, device: DeviceId| {
+            let (words, seal_key) = (Words::new([n; 32]), SealSecret::from_seed([n; 32]).public());
+            let device = ListedDevice { device, seal_key, label: "x".into() };
+            first_list(&words, seal_key, device).expect("a list")
+        };
+        let kim = list(1, device.device());
+        let sam = list(2, SecretKey::from_seed([2; 32]).device());
+        let [me, with] = [&kim, &sam].map(|list| list.open().expect("signed").person);
+        let create = Create { random: [0; 32], members: vec![kim, sam] };
+        let id = create.room().expect("a room");
+        let mut room = Room::new(id, me, Some(with));
+        let secret = SealSecret::from_seed([1; 32]);
+        let key = RoomKey::new([5; 32]);
+        let key_body = room.key_body(&key, device.device(), &[secret.public()]).expect("sealed");
+        let seal = |kind, payload: Payload| {
+            let plain = payload.to_bytes().expect("bytes");
+            let sealed = key.seal(id, device.device(), &plain, [6; 24]).expect("sealed");
+            Body { kind, data: rows::encode(&sealed) }
+        };
+        let write = |room: &mut Room, body, secrets: &[SealSecret]| {
+            let entry = room.log.next(&device, 0, body).expect("an entry");
+            let hash = entry.hash();
+            assert_eq!(room.insert(entry, secrets).map(|new| new.len()), Ok(1));
+            hash
+        };
+        let create = Control::Create(create).to_body().expect("a body");
+        write(&mut room, create, &[]);
+        let hello = write(&mut room, seal(Body::SEALED, Payload::Text("hello".into())), &[]);
+        let pin = Payload::Pin { message: hello, on: true };
+        write(&mut room, seal(Body::QUIET, pin), &[]);
+        // Nobody would be told about this one.
+        write(&mut room, seal(Body::QUIET, Payload::Text("hidden".into())), &[]);
+        write(&mut room, Body { kind: Body::QUIET, data: vec![1] }, &[]);
+        let shown = |room: &Room| room.chat.messages().map(|m| m.content.clone()).collect();
+        let locked: Vec<Content> = shown(&room);
+        assert_eq!((locked, room.chat.pinned()), (vec![Content::Locked], vec![]));
+
+        write(&mut room, key_body, &[secret]);
+        let open: Vec<Content> = shown(&room);
+        assert_eq!((open, room.chat.pinned()), (vec![Content::Text("hello".into())], vec![hello]));
+    }
+}
