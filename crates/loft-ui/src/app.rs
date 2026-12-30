@@ -23,8 +23,12 @@ use crate::{
 
 /// From this width the list and the conversation stand side by side.
 const WIDE: f32 = 760.;
-/// The height that iOS blurs below the status bar.
-const BLURRED_STRIP: f32 = 30.;
+/// iOS blurs 32 px below the status bar. The bars at the top have 10 px of their own above what
+/// they show, so this is enough.
+const BLURRED_STRIP: f32 = 22.;
+/// The home bar of an iPhone fills only the lower part of its safe area. More than this would
+/// bring a full-width box too close to the round corners of the screen.
+const HOME_BAR_SPARE: f32 = 10.;
 
 /// At each start it takes a moment to connect. That is not worth a warning.
 const PATIENCE: Duration = Duration::from_secs(4);
@@ -525,7 +529,12 @@ impl Render for Loft {
             (host.touch, host.blurred_top)
         };
         // The part of the window that is not under the notch, the home bar or the keyboard.
-        let area = window.fully_visible_bounds();
+        let mut area = window.fully_visible_bounds();
+        // With the keyboard open, much more than the home bar is covered.
+        let below = window.viewport_size().height - area.bottom();
+        if blurred_top && below > px(30.) && below < px(40.) {
+            area.size.height += px(HOME_BAR_SPARE);
+        }
         let wide = area.size.width >= px(WIDE);
         let snapshot = self.snapshot.clone();
         let ready = snapshot.stage == Stage::Ready;

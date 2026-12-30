@@ -33,6 +33,13 @@ const matches = (rule) => matchMedia(rule).matches;
 const agent = navigator.userAgent;
 const apple = /iPhone|iPad|iPod/.test(agent) || (/Macintosh/.test(agent) && navigator.maxTouchPoints > 1);
 const installed = navigator.standalone === true || matches('(display-mode: standalone)');
+// An iPhone home-screen app fills the screen (index.html), but the root still says that it is one
+// status bar shorter. GPUI would leave that much empty at the bottom.
+if (apple && installed) {
+  const root = document.documentElement;
+  const { get } = Object.getOwnPropertyDescriptor(Element.prototype, 'clientHeight');
+  Object.defineProperty(root, 'clientHeight', { get: () => Math.max(get.call(root), document.body.offsetHeight) });
+}
 const query = new URLSearchParams(location.search);
 const demo = query.get('demo');
 const local = ['localhost', '127.0.0.1'].includes(location.hostname);
