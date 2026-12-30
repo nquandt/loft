@@ -1,4 +1,5 @@
 mod real;
+mod unusual;
 mod world;
 
 use loft_client::{Command, Content, Delivery, InviteState, Stage, read_push};
@@ -350,4 +351,17 @@ fn chaos_loses_nothing() {
         }
     }
     assert!(joined_runs * 2 > seeds, "only {joined_runs} new devices got in");
+}
+
+#[test]
+fn people_who_connected_before_they_met_see_each_other() {
+    let mut w = World::new(2);
+    w.create(0, "Kim");
+    w.claim(0);
+    w.create(1, "Sam");
+    w.direct = true;
+    w.join(0, 1);
+    w.meet(0, 1);
+    w.run(3);
+    assert!(w.talk(0).here && w.talk(1).here);
 }

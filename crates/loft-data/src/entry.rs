@@ -65,6 +65,10 @@ impl Header {
 }
 
 impl SignedEntry {
+    pub fn size(&self) -> usize {
+        self.bytes.len()
+    }
+
     /// The entry, if the device that it names signed it.
     pub fn open(self) -> Option<Entry> {
         if self.bytes.len() > MAX_ENTRY {

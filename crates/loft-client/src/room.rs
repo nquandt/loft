@@ -176,7 +176,11 @@ impl Room {
         random: [u8; 24],
     ) -> Option<Body> {
         let (listed, _) = self.members.list(me.person)?;
-        if me.list.open().is_some_and(|mine| mine.number > listed.number) {
+        if me.list.open().is_some_and(|mine| {
+            // Without its own list in the room, this device may not write there. Another device
+            // that was added at the same moment may have used the same number.
+            mine.number > listed.number || self.members.person_of(device.device()).is_none()
+        }) {
             return Control::Devices(me.list.clone()).to_body();
         }
         let wanted = self.members.seal_keys_of(me.person);

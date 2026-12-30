@@ -5,7 +5,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use loft_data::{Body, DeviceId, Entry, Header, RecordHash, RoomId, SecretKey};
+use loft_data::{Body, DeviceId, Entry, Header, RecordHash, RoomId, SecretKey, SignedEntry};
 use serde::{Deserialize, Serialize};
 
 /// How many entries of each device someone has.
@@ -20,6 +20,14 @@ impl Have {
     /// Does `other` have something that is missing here?
     pub fn lacks(&self, other: &Have) -> bool {
         other.0.iter().any(|(device, count)| self.0.get(device).is_none_or(|mine| mine < count))
+    }
+
+    /// The other side sent this entry, so it has it.
+    pub fn add_next(&mut self, device: DeviceId, seq: u64) {
+        let count = self.0.entry(device).or_default();
+        if *count == seq {
+            *count = count.saturating_add(1);
+        }
     }
 
     /// Adds what `other` has. Returns whether anything was new.
@@ -47,6 +55,7 @@ pub struct RoomLog {
     highest_clock: Option<u64>,
     /// Entries whose causes are missing, by hash.
     waiting: HashMap<RecordHash, Entry>,
+    waiting_bytes: usize,
     forked: HashSet<DeviceId>,
 }
 
@@ -63,6 +72,7 @@ pub enum Refused {
 }
 
 const MAX_WAITING: usize = 5000;
+const MAX_WAITING_BYTES: usize = 16 * 1024 * 1024;
 /// A false clock could otherwise use up the numbers and block the room.
 const MAX_CLOCK_STEP: u64 = 1 << 20;
 
@@ -76,6 +86,7 @@ impl RoomLog {
             heads: HashSet::new(),
             highest_clock: None,
             waiting: HashMap::new(),
+            waiting_bytes: 0,
             forked: HashSet::new(),
         }
     }
@@ -95,6 +106,36 @@ impl RoomLog {
     /// What someone with `have` is missing, in an order that they can accept.
     pub fn missing<'a>(&'a self, have: &'a Have) -> impl Iterator<Item = &'a Entry> + 'a {
         self.entries.iter().filter(|e| !have.includes(e.header().device, e.header().seq))
+    }
+
+    /// For a device that wrote two histories: the entry here that its other history lacks.
+    pub fn proof_of_fork(&self, device: DeviceId, seq: u64) -> Option<&Entry> {
+        let (count, _) = self.tips.get(&device).filter(|_| self.is_forked(device))?;
+        let seq = seq.min(count.checked_sub(1)?);
+        self.entries.iter().find(|e| e.header().device == device && e.header().seq == seq)
+    }
+
+    /// The next entries for someone who confirmed `has` and to whom `sent` is on its way. Stops
+    /// when `limit` bytes are unconfirmed, so that a long history does not wait in memory: each
+    /// confirmation then brings the next part. Adds what it returns to `sent`.
+    pub fn next_for(&self, has: &Have, sent: &mut Have, limit: usize) -> Vec<SignedEntry> {
+        let mut unconfirmed = 0;
+        let mut next = Vec::new();
+        for entry in &self.entries {
+            let (device, seq) = (entry.header().device, entry.header().seq);
+            if has.includes(device, seq) {
+                continue;
+            }
+            if !sent.includes(device, seq) {
+                if unconfirmed >= limit {
+                    break;
+                }
+                sent.0.insert(device, seq + 1);
+                next.push(entry.signed().clone());
+            }
+            unconfirmed += entry.signed().size();
+        }
+        next
     }
 
     pub fn is_forked(&self, device: DeviceId) -> bool {
@@ -119,14 +160,19 @@ impl RoomLog {
         if self.forked.contains(&header.device) {
             return Err(Refused::Forked);
         }
-        if self.tips.get(&header.device).is_some_and(|(count, _)| header.seq < *count) {
+        // Another entry for a place that is taken, or a next entry that follows another past.
+        let other_past = self.tips.get(&header.device).is_some_and(|(count, last)| {
+            header.seq < *count || (header.seq == *count && header.previous != Some(*last))
+        });
+        if other_past {
             self.forked.insert(header.device);
             return Err(Refused::Forked);
         }
         if !entry.causes().all(|cause| self.known.contains(&cause)) {
-            if self.waiting.len() >= MAX_WAITING {
+            if self.waiting.len() >= MAX_WAITING || self.waiting_bytes >= MAX_WAITING_BYTES {
                 return Err(Refused::Full);
             }
+            self.waiting_bytes += entry.signed().size();
             self.waiting.insert(entry.hash(), entry);
             return Ok(Vec::new());
         }
@@ -139,6 +185,7 @@ impl RoomLog {
                 .find(|e| e.causes().all(|cause| self.known.contains(&cause)))
                 .map(Entry::hash);
             let Some(entry) = ready.and_then(|hash| self.waiting.remove(&hash)) else { break };
+            self.waiting_bytes = self.waiting_bytes.saturating_sub(entry.signed().size());
             if self.accept(entry.clone(), &mut allowed).is_ok() {
                 accepted.push(entry);
             }

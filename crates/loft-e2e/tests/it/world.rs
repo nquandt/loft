@@ -24,13 +24,13 @@ pub struct World {
     pub now: u64,
     /// Whether clients may also connect to each other.
     pub direct: bool,
-    links: Vec<(usize, usize)>,
-    wire: VecDeque<(usize, usize, Message)>,
+    pub links: Vec<(usize, usize)>,
+    pub wire: VecDeque<(usize, usize, Message)>,
     pub sent: usize,
 }
 
 /// The index of the attic in `links` and `wire`.
-const ATTIC: usize = usize::MAX;
+pub const ATTIC: usize = usize::MAX;
 
 fn config() -> Config {
     Config { site: "https://loft.example".into(), attic: None }
@@ -73,7 +73,7 @@ impl World {
         self.clients.len() - 1
     }
 
-    fn peer(&self, i: usize) -> Peer {
+    pub fn peer(&self, i: usize) -> Peer {
         let (device, secret) = if i == ATTIC {
             (self.attic.device_key().device(), self.attic.connection_secret())
         } else {
@@ -88,7 +88,7 @@ impl World {
     }
 
     /// Stores and sends what everyone wants to store and send.
-    fn collect(&mut self) {
+    pub fn collect(&mut self) {
         for i in 0..self.clients.len() {
             // As in the real program: the picture is made first, because it can store something.
             self.clients[i].core.snapshot();
@@ -115,7 +115,7 @@ impl World {
         }
     }
 
-    fn connect(&mut self) {
+    pub fn connect(&mut self) {
         let mut wanted = Vec::new();
         for i in (0..self.clients.len()).filter(|i| self.clients[*i].on) {
             let keys = self.clients[i].core.wanted();
@@ -269,6 +269,16 @@ impl World {
         assert!(matches!(theirs, InviteState::Asked { words: Some(w), .. } if w == words));
         self.tell(i, Command::WordsMatch { invite: invite.id, matches: true });
         self.run(6);
+    }
+
+    /// Connects two clients directly, before they know each other.
+    pub fn join(&mut self, i: usize, j: usize) {
+        self.links.push((i, j));
+        for (a, b) in [(i, j), (j, i)] {
+            let peer = self.peer(b);
+            self.clients[a].core.connected(peer, self.now);
+        }
+        self.settle();
     }
 
     pub fn talk(&mut self, i: usize) -> std::sync::Arc<Conversation> {

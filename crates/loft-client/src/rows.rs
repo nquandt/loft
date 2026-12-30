@@ -15,6 +15,7 @@ pub const ADDING: &[u8] = b"adding";
 pub const ATTICS: &[u8] = b"attics";
 pub const HINTS: &[u8] = b"hints";
 pub const PUSH: &[u8] = b"push";
+pub const OLD_COPY: &[u8] = b"old copy";
 pub const ENTRY: &[u8] = b"e/";
 pub const INVITED: &[u8] = b"i/";
 pub const ASKED: &[u8] = b"a/";

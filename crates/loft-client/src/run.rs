@@ -40,7 +40,13 @@ pub async fn run<F>(
 where
     F: Future<Output = Result<Store, StoreError>>,
 {
-    let result = work(open, config, relays, &mut worker).await;
+    let result = loop {
+        match work(&open, config.clone(), relays.clone(), &mut worker).await {
+            Ok(End::StartOver) => {}
+            Ok(End::Closed) => break Ok(()),
+            Err(failure) => break Err(failure),
+        }
+    };
     if let Err(Failure(why)) = &result {
         let mut last = Snapshot::clone(&worker.snapshots.borrow());
         last.stage = Stage::Failed(why.clone());
@@ -50,12 +56,18 @@ where
     result
 }
 
+enum End {
+    Closed,
+    /// The store is empty now, and there are new keys to make.
+    StartOver,
+}
+
 async fn work<F>(
-    open: impl Fn() -> F,
+    open: &impl Fn() -> F,
     config: Config,
     relays: Relays,
     worker: &mut Worker,
-) -> Result<(), Failure>
+) -> Result<End, Failure>
 where
     F: Future<Output = Result<Store, StoreError>>,
 {
@@ -69,7 +81,7 @@ where
         limits: Limits::default(),
     };
     let mut wanted = core.wanted();
-    settle(&open, &mut store, &mut core, None, worker).await?;
+    settle(open, &mut store, &mut core, None, worker).await?;
     let mut hub =
         Hub::start(net).await.map_err(|e| Failure(format!("loft cannot use the network. {e}")))?;
     hub.keep_connected(wanted.iter().copied().map(Into::into));
@@ -79,7 +91,17 @@ where
     loop {
         tokio::select! {
             command = worker.commands.recv() => {
-                let Some(command) = command else { return Ok(()) };
+                let Some(command) = command else {
+                    hub.close().await;
+                    return Ok(End::Closed);
+                };
+                if command == Command::StartOver {
+                    let rows = store.load(b"").await.map_err(|e| explain(&e))?;
+                    let keys: Vec<_> = rows.into_iter().map(|(key, _)| key).collect();
+                    save(open, &mut store, &[], &keys).await?;
+                    hub.close().await;
+                    return Ok(End::StartOver);
+                }
                 if command == Command::Wake {
                     hub.net().wake();
                 }
@@ -96,7 +118,7 @@ where
             }
             _ = clock.tick() => core.tick(now_ms()),
         }
-        settle(&open, &mut store, &mut core, Some(&hub), worker).await?;
+        settle(open, &mut store, &mut core, Some(&hub), worker).await?;
         let now_wanted = core.wanted();
         if now_wanted != wanted {
             wanted = now_wanted;

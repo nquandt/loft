@@ -1,0 +1,153 @@
+//! What a person sees of loft. All of it hangs on one `loft_client::Handle`.
+
+mod app;
+mod assets;
+mod conversation;
+mod parts;
+#[cfg(feature = "testing")]
+pub mod testing;
+mod text;
+mod text_box;
+mod theme;
+mod views;
+
+use std::rc::Rc;
+
+use gpui::{
+    App, AppContext as _, Entity, Global, KeyBinding, Window, WindowAppearance, WindowOptions,
+};
+use loft_client::Handle;
+
+pub use app::Loft;
+pub use assets::Assets;
+
+pub type TurnOn = Rc<dyn Fn(&mut App)>;
+pub type Share = Rc<dyn Fn(&str)>;
+
+/// What the program knows about the device and does for the interface.
+#[derive(Clone)]
+pub struct Host {
+    /// The main pointer is a finger: larger things, and Enter makes a new line.
+    pub touch: bool,
+    /// Keyboard paste arrives as an input event (web), so no key is bound to it.
+    pub browser_paste: bool,
+    /// The system blurs a strip below its status bar (iPhone home-screen app).
+    pub blurred_top: bool,
+    /// Copying works. Browsers allow it only on secure pages.
+    pub clipboard: bool,
+    /// An iPhone's browser tab: the home-screen app will not see what is stored here.
+    pub home_screen_first: bool,
+    /// Dark or light, instead of the system's choice.
+    pub look: Option<WindowAppearance>,
+    /// What other devices call this one, such as "iPhone".
+    pub device_label: String,
+    pub notifications: Notifications,
+    /// Asks for permission and subscribes. Runs inside the person's tap.
+    pub turn_on_notifications: Option<TurnOn>,
+    /// Opens the system's share sheet with a link.
+    pub share: Option<Share>,
+}
+
+impl Global for Host {}
+
+impl Default for Host {
+    fn default() -> Self {
+        Self {
+            touch: false,
+            browser_paste: false,
+            blurred_top: false,
+            clipboard: true,
+            home_screen_first: false,
+            look: None,
+            device_label: "This device".into(),
+            notifications: Notifications::None,
+            turn_on_notifications: None,
+            share: None,
+        }
+    }
+}
+
+/// Messages shown while loft is closed.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Notifications {
+    /// This device cannot do it.
+    None,
+    Off,
+    Asking,
+    On,
+    /// The person or the system said no. Only the system's settings can change that.
+    Blocked,
+    Failed(String),
+}
+
+/// Tells the interface about a change that the program saw.
+pub fn set_notifications(state: Notifications, cx: &mut App) {
+    cx.global_mut::<Host>().notifications = state;
+}
+
+/// Loads fonts and keys, then opens the one window. `then` runs when the window is open.
+pub fn open(
+    handle: Handle,
+    host: Host,
+    options: WindowOptions,
+    cx: &mut App,
+    then: impl FnOnce(Entity<Loft>, &mut Window, &mut App) + 'static,
+) {
+    if let Err(error) = assets::load_fonts(cx) {
+        log::error!("could not load the fonts: {error:#}");
+    }
+    bind_keys(&host, cx);
+    cx.set_global(host);
+    let opening = cx.open_window(options, |window, cx| cx.new(|cx| Loft::new(handle, window, cx)));
+    cx.spawn(async move |cx| {
+        let result = match opening.await {
+            Ok(window) => window.update(cx, |_, window, cx| {
+                let loft = cx.entity();
+                window.defer(cx, move |window, cx| then(loft, window, cx));
+            }),
+            Err(error) => Err(error),
+        };
+        if let Err(error) = result {
+            log::error!("could not open the window: {error:#}");
+        }
+    })
+    .detach();
+}
+
+fn bind_keys(host: &Host, cx: &mut App) {
+    use text_box::*;
+    const BOX: Option<&str> = Some("TextBox");
+    macro_rules! bind {
+        ($($keys:literal => $action:ident)*) => {
+            cx.bind_keys([$(KeyBinding::new($keys, $action, BOX)),*])
+        };
+    }
+    bind! {
+        "backspace" => Backspace "shift-backspace" => Backspace "delete" => Delete
+        "left" => Left "right" => Right "up" => Up "down" => Down
+        "home" => LineStart "end" => LineEnd
+        "shift-left" => SelectLeft "shift-right" => SelectRight
+        "shift-up" => SelectUp "shift-down" => SelectDown
+        "shift-home" => SelectLineStart "shift-end" => SelectLineEnd
+        "enter" => Enter "shift-enter" => Newline
+        "tab" => NextField "shift-tab" => PreviousField
+        // Mac
+        "alt-left" => WordLeft "alt-right" => WordRight
+        "alt-shift-left" => SelectWordLeft "alt-shift-right" => SelectWordRight
+        "alt-backspace" => BackspaceWord "alt-delete" => DeleteWord
+        "cmd-left" => LineStart "cmd-right" => LineEnd
+        "cmd-shift-left" => SelectLineStart "cmd-shift-right" => SelectLineEnd
+        "cmd-backspace" => BackspaceLine
+        "cmd-a" => SelectAll "cmd-x" => Cut "cmd-z" => Undo "cmd-shift-z" => Redo
+        // Windows and Linux
+        "ctrl-left" => WordLeft "ctrl-right" => WordRight
+        "ctrl-shift-left" => SelectWordLeft "ctrl-shift-right" => SelectWordRight
+        "ctrl-backspace" => BackspaceWord "ctrl-delete" => DeleteWord
+        "ctrl-a" => SelectAll "ctrl-x" => Cut "ctrl-z" => Undo "ctrl-y" => Redo
+    }
+    // Copy also takes text selected in the messages, so it is not bound to the box alone.
+    cx.bind_keys([KeyBinding::new("cmd-c", Copy, None), KeyBinding::new("ctrl-c", Copy, None)]);
+    if !host.browser_paste {
+        bind! { "cmd-v" => Paste "ctrl-v" => Paste }
+    }
+}

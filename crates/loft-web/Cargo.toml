@@ -1,0 +1,26 @@
+[package]
+name = "loft-web"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+default = ["demo"]
+# `?demo=1`: a client that only pretends.
+demo = ["loft-ui/testing"]
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+data-encoding.workspace = true
+gpui.workspace = true
+gpui_platform_web.workspace = true
+js-sys = "0.3"
+log = "0.4"
+loft-client.workspace = true
+loft-net.workspace = true
+loft-store.workspace = true
+loft-ui.workspace = true
+wasm-bindgen.workspace = true
+wasm-bindgen-futures.workspace = true

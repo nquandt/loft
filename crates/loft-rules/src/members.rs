@@ -92,7 +92,10 @@ impl Members {
     /// The devices and the recovery key of one member.
     pub fn seal_keys_of(&self, person: PersonId) -> Vec<SealKey> {
         let member = self.people.get(&person);
-        member.into_iter().flat_map(|m| m.devices.values().copied().chain([m.newest.recovery])).collect()
+        member
+            .into_iter()
+            .flat_map(|m| m.devices.values().copied().chain([m.newest.recovery]))
+            .collect()
     }
 
     /// Everyone to whom a new room key must be sealed.

@@ -26,6 +26,9 @@ pub enum Stage {
     /// The person must save these words before going on. They are shown only now.
     SaveWords(Vec<String>),
     Ready,
+    /// The data here is an old copy, from a backup or another computer, and was written to. The
+    /// other devices cannot accept it. `StartOver` is the way out.
+    OldCopy,
     /// The web app is already open in another tab.
     OpenElsewhere,
     /// loft cannot start. The text says why.
@@ -117,7 +120,7 @@ pub enum Attic {
     Away,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub enum Command {
     CreatePerson {
         name: String,
@@ -158,9 +161,18 @@ pub enum Command {
         auth: Vec<u8>,
         vapid_private: Vec<u8>,
     },
+    /// Removes everything from this device. The person can then add it again with the words.
+    StartOver,
     DismissProblem,
     /// The app is visible again or the network changed: connect and sync now.
     Wake,
+}
+
+impl std::fmt::Debug for Command {
+    /// Commands hold recovery words, links and texts.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Command(hidden)")
+    }
 }
 
 /// Held by the interface.

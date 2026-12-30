@@ -20,6 +20,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             _ => return Err("usage: loft-attic [--data FOLDER] [--site URL] [--relay URL]".into()),
         }
     }
+    if !options.site.starts_with("https://") {
+        return Err("--site must start with https://, for example https://loft.femur.dev".into());
+    }
     std::fs::create_dir_all(&data)?;
     let store = Store::open(data.join("attic.db"), KeySource::File(data.join("key"))).await?;
     let site = options.site.clone();

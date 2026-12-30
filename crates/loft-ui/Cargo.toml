@@ -1,0 +1,24 @@
+[package]
+name = "loft-ui"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# A fake client that reaches every screen: for tests and the demo.
+testing = []
+
+[dependencies]
+anyhow = "1"
+gpui.workspace = true
+jiff = { version = "1", features = ["js"] }
+loft-client.workspace = true
+log = "0.4"
+unicode-segmentation = "1.10"
+
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
+loft-ui = { path = ".", features = ["testing"] }

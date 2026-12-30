@@ -1,0 +1,33 @@
+[package]
+name = "loft-desktop"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "loft"
+path = "src/main.rs"
+
+[features]
+default = ["demo"]
+# `--demo[=scene]`: a client that only pretends.
+demo = ["loft-ui/testing"]
+# `--shots=<folder>`: PNG files of every screen, drawn offscreen by the Mac's own renderer.
+shots = ["demo", "gpui/test-support", "gpui_platform/test-support", "dep:png"]
+
+[dependencies]
+data-encoding.workspace = true
+env_logger = "0.11"
+gpui.workspace = true
+# Runtime shaders build without Xcode's Metal Toolchain.
+gpui_platform = { workspace = true, features = ["font-kit", "runtime_shaders"] }
+loft-client.workspace = true
+loft-net.workspace = true
+loft-store.workspace = true
+loft-ui.workspace = true
+log = "0.4"
+png = { version = "0.18", optional = true }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "net", "sync", "time"] }

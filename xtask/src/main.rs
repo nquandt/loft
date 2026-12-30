@@ -15,7 +15,7 @@ const LAYERS: &[(&str, &[&str])] = &[
     (FEATURE, &["loft-chat", "loft-people"]),
     ("client", &["loft-client"]),
     ("interface", &["loft-ui"]),
-    ("program", &["loft-attic", "loft-desktop", "loft-web"]),
+    ("program", &["loft-attic", "loft-desktop", "loft-web", "loft-worker"]),
     ("e2e", &["loft-e2e"]),
 ];
 const FEATURE: &str = "feature";
@@ -36,6 +36,7 @@ const WASM: &[&str] = &[
     "loft-rules",
     "loft-ui",
     "loft-web",
+    "loft-worker",
     "loft-store",
 ];
 

@@ -1,0 +1,306 @@
+//! Walks through the screens like a person, with the fake client behind them.
+
+use std::{cell::RefCell, rc::Rc, time::Duration};
+
+use gpui::{
+    AnyWindowHandle, AppContext as _, Bounds, ClipboardItem, ClipboardKind, Entity, LongPressEvent,
+    Modifiers, MouseButton, Pixels, Point, TestAppContext, TouchPhase, VisualTestContext,
+    WindowBounds, WindowOptions, px, size,
+};
+use loft_client::{Attic, Content, Delivery, Handle, InviteState, Stage};
+use loft_ui::{Host, Loft, testing};
+
+type Opened = Rc<RefCell<Option<(Entity<Loft>, AnyWindowHandle)>>>;
+
+struct Person {
+    cx: VisualTestContext,
+    loft: Entity<Loft>,
+    client: Handle,
+}
+
+const WIDE: (f32, f32) = (1040., 720.);
+const PHONE: (f32, f32) = (390., 760.);
+
+impl Person {
+    fn new(scene: &'static str, (width, height): (f32, f32), cx: &mut TestAppContext) -> Self {
+        let host = Host { touch: width < 500., ..Host::default() };
+        let bounds = Bounds::new(Point::default(), size(px(width), px(height)));
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            ..Default::default()
+        };
+        let slot: Opened = Rc::default();
+        let client = cx.update(|cx| {
+            let client = testing::start(scene, cx);
+            let slot = slot.clone();
+            loft_ui::open(client.clone(), host, options, cx, move |loft, window, cx| {
+                loft.update(cx, |loft, cx| testing::visit(loft, scene, window, cx));
+                *slot.borrow_mut() = Some((loft, window.window_handle()));
+            });
+            client
+        });
+        cx.run_until_parked();
+        let (loft, window) = slot.borrow_mut().take().expect("the window is open");
+        let mut person = Self { cx: VisualTestContext::from_window(window, cx), loft, client };
+        person.cx.update(|window, _| window.activate_window());
+        person.settle();
+        person
+    }
+
+    /// Lets everything finish, and draws the frames that it asked for.
+    fn settle(&mut self) {
+        for _ in 0..3 {
+            self.cx.run_until_parked_with_frame();
+        }
+    }
+
+    fn find(&mut self, name: &str) -> Option<Bounds<Pixels>> {
+        // Selectors are static; a test may leak a few.
+        self.cx.debug_bounds(Box::leak(name.to_string().into_boxed_str()))
+    }
+
+    #[track_caller]
+    fn sees(&mut self, name: &str) {
+        assert!(self.find(name).is_some(), "{name:?} is not on the screen");
+    }
+
+    #[track_caller]
+    fn sees_no(&mut self, name: &str) {
+        assert!(self.find(name).is_none(), "{name:?} is on the screen");
+    }
+
+    #[track_caller]
+    fn tap(&mut self, name: &str) {
+        let Some(bounds) = self.find(name) else { panic!("{name:?} is not on the screen") };
+        self.cx.simulate_click(bounds.center(), Modifiers::none());
+        self.settle();
+    }
+
+    fn write(&mut self, text: &str) {
+        self.cx.simulate_input(text);
+        self.settle();
+    }
+
+    fn keys(&mut self, keys: &str) {
+        self.cx.simulate_keystrokes(keys);
+        self.settle();
+    }
+
+    fn wait(&mut self, ms: u64) {
+        self.cx.advance_clock(Duration::from_millis(ms));
+        self.settle();
+    }
+
+    fn open_link(&mut self, link: &str) {
+        let loft = self.loft.clone();
+        self.cx.update(|window, cx| loft.update(cx, |loft, cx| loft.open_link(link, window, cx)));
+        self.settle();
+    }
+
+    fn message(&self, conversation: usize, at: usize) -> (Content, Option<Delivery>) {
+        let message = self.client.snapshot().conversations[conversation].messages[at].clone();
+        (message.content, message.delivery)
+    }
+
+    fn start(&mut self) {
+        self.tap("name");
+        self.write("Sam");
+        self.tap("Start");
+        self.sees("title Save these 24 words");
+        self.tap("I saved them");
+        let Stage::SaveWords(words) = self.client.snapshot().stage.clone() else {
+            panic!("no words")
+        };
+        for (i, word) in words.iter().enumerate() {
+            if self.find(&format!("word {}", i + 1)).is_some() {
+                self.tap(&format!("word {}", i + 1));
+                self.write(word);
+            }
+        }
+        self.tap("Done");
+        assert_eq!(self.client.snapshot().stage, Stage::Ready);
+    }
+}
+
+#[gpui::test]
+fn a_new_person_invites_a_friend_and_writes(cx: &mut TestAppContext) {
+    let mut sam = Person::new("welcome", WIDE, cx);
+    sam.start();
+    sam.tap("Invite or join");
+    sam.tap("Make an invite link");
+    // Nothing goes out before the person knows what others can see.
+    sam.sees("title Before you start");
+    assert!(sam.client.snapshot().invites.is_empty());
+    sam.tap("Go on");
+    sam.sees("title Send this link to your friend");
+    sam.tap("Copy the link");
+    let InviteState::Link(link) = sam.client.snapshot().invites[0].state.clone() else {
+        panic!("no link")
+    };
+    let copied = sam.cx.update(|_, cx| cx.read_clipboard(ClipboardKind::Standard));
+    assert_eq!(copied.and_then(|item| item.text()), Some(link));
+
+    sam.wait(6000);
+    sam.sees("title Call Kim now");
+    sam.tap("I called, the words match");
+    sam.wait(200);
+    // The new conversation opens by itself, ready to type.
+    sam.sees("messages");
+    sam.write("hello");
+    sam.keys("enter");
+    assert_eq!(sam.message(0, 0), (Content::Text("hello".into()), Some(Delivery::Waiting)));
+    sam.wait(3000);
+    assert_eq!(sam.message(0, 0).1, Some(Delivery::Delivered));
+    sam.sees("message 1");
+    assert_eq!(sam.client.snapshot().conversations[0].unread, 0, "read while it is open");
+}
+
+#[gpui::test]
+fn wrong_words_do_not_pass(cx: &mut TestAppContext) {
+    let mut sam = Person::new("check", PHONE, cx);
+    for place in 1..=24 {
+        if sam.find(&format!("word {place}")).is_some() {
+            sam.tap(&format!("word {place}"));
+            sam.write("wrong");
+        }
+    }
+    sam.tap("Done");
+    sam.sees("title Check your words");
+    assert!(matches!(sam.client.snapshot().stage, Stage::SaveWords(_)));
+}
+
+#[gpui::test]
+fn an_opened_invite_waits_for_the_new_person(cx: &mut TestAppContext) {
+    let mut sam = Person::new("welcome", PHONE, cx);
+    sam.open_link("https://loft.femur.dev/#i=abc");
+    sam.start();
+    sam.sees("title Before you start");
+    sam.tap("Go on");
+    sam.sees("title Waiting for your friend");
+    sam.wait(2000);
+    sam.sees("title Kim will call you");
+    sam.sees_no("I called, the words match");
+    sam.wait(6200);
+    sam.sees("messages");
+}
+
+#[gpui::test]
+fn an_attic_link_from_outside_asks_first(cx: &mut TestAppContext) {
+    let mut sam = Person::new("empty", WIDE, cx);
+    sam.open_link("https://loft.femur.dev/#a=abc");
+    sam.wait(1000);
+    assert_eq!(sam.client.snapshot().attic, Attic::None);
+    sam.tap("Connect this attic");
+    sam.wait(1000);
+    assert_eq!(sam.client.snapshot().attic, Attic::Connected);
+}
+
+#[gpui::test]
+fn a_pasted_link_must_be_an_invite(cx: &mut TestAppContext) {
+    let mut sam = Person::new("new", PHONE, cx);
+    let paste = |sam: &mut Person, text: &str| {
+        let item = ClipboardItem::new_string(text.into());
+        sam.cx.update(|_, cx| cx.write_clipboard(ClipboardKind::Standard, item));
+        sam.tap("Paste");
+        sam.tap("Open it");
+    };
+    paste(&mut sam, "https://example.com");
+    sam.sees("Open it");
+    assert!(sam.client.snapshot().invites.is_empty());
+    paste(&mut sam, "https://loft.femur.dev/#i=abc");
+    sam.sees("title Waiting for your friend");
+}
+
+#[gpui::test]
+fn a_phone_shows_one_screen_at_a_time(cx: &mut TestAppContext) {
+    let mut sam = Person::new("settings", PHONE, cx);
+    sam.sees_no("row Kim");
+    sam.tap("Back");
+    sam.tap("row Alex");
+    sam.sees_no("row Kim");
+    assert_eq!(sam.client.snapshot().conversations[1].unread, 0);
+    sam.tap("composer");
+    sam.write("one");
+    sam.keys("enter");
+    sam.write("two");
+    assert_eq!(sam.client.snapshot().conversations[1].messages.len(), 3, "Enter makes a line");
+    sam.tap("Send");
+    assert_eq!(sam.message(0, 3).0, Content::Text("one\ntwo".into()));
+    sam.tap("Back");
+    sam.sees("row Kim");
+}
+
+#[gpui::test]
+fn deletes_my_message_after_asking(cx: &mut TestAppContext) {
+    let mut sam = Person::new("talk", WIDE, cx);
+    let open = |sam: &mut Person, name: &str| {
+        let at = sam.find(name).expect("the message shows").center();
+        sam.cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
+        sam.cx.simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
+        sam.settle();
+    };
+    open(&mut sam, "message 7");
+    sam.sees("Copy message");
+    sam.sees_no("Delete");
+    open(&mut sam, "message 9");
+    sam.tap("Delete");
+    assert_ne!(sam.message(0, 9).0, Content::Deleted);
+    sam.tap("Delete for everyone");
+    assert_eq!(sam.message(0, 9).0, Content::Deleted);
+}
+
+#[gpui::test]
+fn a_held_finger_selects_a_word(cx: &mut TestAppContext) {
+    let mut sam = Person::new("talk", PHONE, cx);
+    let row = sam.find("message 9").expect("the last message shows");
+    let at = row.origin + gpui::point(px(60.), px(14.));
+    for phase in [TouchPhase::Started, TouchPhase::Ended] {
+        sam.cx.simulate_event(LongPressEvent { phase, start_position: at, position: at });
+    }
+    sam.settle();
+    sam.tap("Copy");
+    let copied = sam.cx.update(|_, cx| cx.read_clipboard(ClipboardKind::Standard));
+    assert_eq!(copied.and_then(|item| item.text()).as_deref(), Some("Maybe"));
+}
+
+#[gpui::test]
+fn says_that_it_is_offline_only_after_a_while(cx: &mut TestAppContext) {
+    let mut sam = Person::new("offline", PHONE, cx);
+    sam.sees_no("offline");
+    sam.wait(5000);
+    sam.sees("offline");
+}
+
+/// The program ends the client that way.
+#[gpui::test]
+fn a_closed_window_lets_go_of_the_client(cx: &mut TestAppContext) {
+    let (client, mut worker) = loft_client::channel();
+    let opened: Rc<RefCell<Option<AnyWindowHandle>>> = Rc::default();
+    cx.update(|cx| {
+        let opened = opened.clone();
+        loft_ui::open(
+            client,
+            Host::default(),
+            WindowOptions::default(),
+            cx,
+            move |_, window, _| {
+                *opened.borrow_mut() = Some(window.window_handle());
+            },
+        );
+    });
+    cx.run_until_parked();
+    let window = opened.borrow_mut().take().expect("the window is open");
+    cx.update_window(window, |_, window, _| window.remove_window()).expect("close it");
+    cx.run_until_parked();
+    while worker.commands.try_recv().is_ok() {}
+    assert!(worker.commands.is_closed());
+}
+
+#[gpui::test]
+fn every_scene_draws(cx: &mut TestAppContext) {
+    for scene in testing::SCENES {
+        for form in [WIDE, PHONE] {
+            Person::new(scene, form, cx);
+        }
+    }
+}
