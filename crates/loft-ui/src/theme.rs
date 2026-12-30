@@ -19,6 +19,8 @@ pub(crate) struct Theme {
     pub btn: Hsla,
     pub btn_text: Hsla,
     pub mark: Hsla,
+    /// Of a call that goes on.
+    pub live: Hsla,
 }
 
 impl Theme {
@@ -39,6 +41,7 @@ impl Theme {
                 btn: c(0x17181B),
                 btn_text: c(0xFFFFFF),
                 mark: rgba(0xD9541E38).into(),
+                live: c(0x1F7A45),
             },
             _ => Self {
                 bg: c(0x0C0D0F),
@@ -54,6 +57,7 @@ impl Theme {
                 btn: c(0xECEDF0),
                 btn_text: c(0x0C0D0F),
                 mark: rgba(0xFF9A6C4D).into(),
+                live: c(0x4CC38A),
             },
         }
     }

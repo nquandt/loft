@@ -16,6 +16,8 @@
 //   muted    by the person
 //   micPaused  by the system, such as a phone call on an iPhone
 //   peerMic  whether the peer sends its voice
+//   seconds  how long there has been sound
+//   speaker  false on the earpiece of a phone, null where there is no choice
 //   reason   why the last call ended, if not by this person: hung up, missed, declined, busy,
 //            no answer, lost, no microphone, failed, and what `send` answers with
 
@@ -50,6 +52,8 @@ export function createCall({ send, sendFrame, onState = () => {}, iceServers = [
       muted: now?.muted ?? false,
       micPaused: now?.micPaused ?? false,
       peerMic: now?.peerMic ?? true,
+      seconds: now?.talks ? Math.floor((Date.now() - now.talks) / 1000) : 0,
+      speaker: now?.earpiece ? sink === '' : null,
       reason,
     };
     const text = JSON.stringify(state);
@@ -73,6 +77,7 @@ export function createCall({ send, sendFrame, onState = () => {}, iceServers = [
     if (!now) return;
     const call = now;
     now = null;
+    sink = '';
     last = call.peer;
     reason = why;
     if (tell) send({ kind: 'end', call: call.id, reason: tell });
@@ -106,6 +111,7 @@ export function createCall({ send, sendFrame, onState = () => {}, iceServers = [
     if (now !== call) return track.stop();
     call.stream?.getTracks().forEach((old) => old.stop());
     call.stream = stream;
+    findEarpiece(call);
     track.enabled = !call.muted;
     const changed = () => {
       const paused = track.muted || track.readyState === 'ended';
@@ -119,6 +125,13 @@ export function createCall({ send, sendFrame, onState = () => {}, iceServers = [
     call.pc?.getSenders()[0].replaceTrack(track);
     call.relay?.close();
     call.relay = null;
+  }
+
+  // An iPhone lists its outputs from iOS 26 on, and only while the microphone is on.
+  async function findEarpiece(call) {
+    const outputs = 'setSinkId' in Audio.prototype ? await navigator.mediaDevices?.enumerateDevices() : [];
+    call.earpiece = outputs?.find((it) => it.kind === 'audiooutput' && /receiver|earpiece/i.test(it.label))?.deviceId;
+    if (now === call) publish();
   }
 
   // An iPhone that locks itself may take the microphone away.
@@ -179,7 +192,8 @@ export function createCall({ send, sendFrame, onState = () => {}, iceServers = [
   function play(stream) {
     const player = new Audio();
     player.srcObject = stream;
-    if (sink) player.setSinkId(sink).catch(() => {});
+    // Browsers can refuse this long after a tap. Then it is the speaker, and the button says so.
+    if (sink) player.setSinkId(sink).catch(() => { sink = ''; publish(); });
     player.play().catch((error) => console.warn('sound:', error));
     return player;
   }
@@ -229,7 +243,10 @@ export function createCall({ send, sendFrame, onState = () => {}, iceServers = [
     else if (call.deaf || time - call.noDirect > wait) relay(call)?.send(true);
     // While a path dies, the same words can arrive on both.
     if (call.direct) call.direct.muted = hearsRelay(call);
-    if (call.phase === 'connecting' && (connected(call) || hearsRelay(call))) call.phase = 'talking';
+    if (call.phase === 'connecting' && (connected(call) || hearsRelay(call))) {
+      call.phase = 'talking';
+      call.talks = Date.now();
+    }
     publish();
   }
 
@@ -337,10 +354,18 @@ export function createCall({ send, sendFrame, onState = () => {}, iceServers = [
       now.stream?.getAudioTracks().forEach((track) => { track.enabled = !on; });
       tellMic(now);
     },
-    /** A device id from enumerateDevices. On an iPhone this chooses speaker or earpiece. */
-    async output(id) {
-      sink = id;
-      for (const player of [now?.direct, now?.fallback]) await player?.setSinkId(id);
+    /** The speaker or the earpiece of a phone. Inside a tap. Does nothing where there is no choice. */
+    speaker(on) {
+      if (!now?.earpiece) return;
+      sink = on ? '' : now.earpiece;
+      for (const player of [now.direct, now.fallback]) {
+        player?.setSinkId(sink).catch((error) => {
+          console.warn('output:', error);
+          sink = '';
+          publish();
+        });
+      }
+      publish();
     },
     signal(message) {
       queue = queue.then(() => handle(message)).catch((error) => failed(now)(error));

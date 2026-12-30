@@ -103,6 +103,8 @@ pub enum CallAction {
     /// Also declines.
     HangUp,
     Mute(bool),
+    /// Loud, or on the earpiece of a phone.
+    Speaker(bool),
 }
 
 /// The one voice call of this device.
@@ -116,6 +118,9 @@ pub struct Call {
     /// The system took the microphone, such as for a phone call.
     pub paused: bool,
     pub they_are_muted: bool,
+    /// `None` where there is nothing to choose.
+    pub speaker: Option<bool>,
+    pub seconds: u32,
 }
 
 #[derive(Clone, Debug, PartialEq)]

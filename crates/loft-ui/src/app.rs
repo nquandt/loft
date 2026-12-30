@@ -229,6 +229,16 @@ impl Loft {
         cx.notify();
     }
 
+    /// To the page that this one was opened from.
+    pub fn go_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.contact = None;
+        self.go(self.behind(), window, cx);
+    }
+
+    fn behind(&self) -> Place {
+        if self.place == Place::AddDevice { Place::Settings } else { Place::Home }
+    }
+
     /// A restart now would lose nothing: no draft, no secret on the screen, nothing half done.
     pub fn may_restart(&self, cx: &App) -> bool {
         let calm = match self.place {
@@ -399,7 +409,6 @@ impl Loft {
         content: Div,
     ) -> AnyElement {
         let touch = cx.global::<Host>().touch;
-        let back = if self.place == Place::AddDevice { Place::Settings } else { Place::Home };
         div()
             .size_full()
             .flex()
@@ -415,12 +424,10 @@ impl Loft {
                     .py(px(4.))
                     .border_b_1()
                     .border_color(theme.line)
-                    .child(parts::icon_button("back", "Back", theme, cx).on_click(cx.listener(
-                        move |this, _, window, cx| {
-                            this.contact = None;
-                            this.go(back, window, cx);
-                        },
-                    )))
+                    .child(
+                        parts::icon_button("back", "Back", theme, cx)
+                            .on_click(cx.listener(|this, _, window, cx| this.go_back(window, cx))),
+                    )
                     .child(
                         div()
                             .id("title")
@@ -545,7 +552,8 @@ impl Render for Loft {
                 ),
             )
         });
-        let call = self.call_bar(theme, cx);
+        let strip = blurred_top && area.top() > px(0.);
+        let call = self.call_over(wide, strip, theme, cx);
         let offline = self.offline.then(|| {
             self.strip(
                 "offline",
@@ -607,7 +615,6 @@ impl Render for Loft {
                     .child(parts::say(why.clone(), theme, cx)),
             ),
         };
-        let strip = blurred_top && area.top() > px(0.);
         let flat = !wide && !matches!(self.place, Place::Home);
         div()
             .id("loft")
@@ -630,10 +637,10 @@ impl Render for Loft {
                     .flex()
                     .flex_col()
                     .when(strip, |d| d.pt(px(BLURRED_STRIP)))
-                    .children(call)
                     .children(problem)
                     .children(offline)
-                    .child(screen),
+                    .child(screen)
+                    .children(call),
             )
     }
 }

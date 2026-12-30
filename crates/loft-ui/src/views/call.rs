@@ -1,100 +1,200 @@
-//! The bar of a voice call, above everything while there is one.
+//! A voice call. It rings as a card over any screen. Then it lives in the header of its
+//! conversation, and on other screens in a small pill.
 
-use gpui::{Context, Div, FontWeight, Hsla, Role, Stateful, div, prelude::*, px, rgb, white};
-use loft_client::Route;
+use gpui::{
+    App, Context, Div, FontWeight, Hsla, Role, SharedString, Stateful, div, prelude::*, px, rgb,
+    white,
+};
+use loft_client::{ConversationId, Route};
 
-use crate::{CallAction, CallPhase, Host, app::Loft, parts, theme::Theme};
+use crate::{
+    Call, CallAction, CallPhase, Host,
+    app::{Loft, Place},
+    parts,
+    theme::Theme,
+};
 
-impl Loft {
-    pub(crate) fn call_bar(&self, theme: Theme, cx: &mut Context<Self>) -> Option<Div> {
-        let call = cx.global::<Host>().call.clone()?;
-        let name = self
-            .snapshot
-            .conversations
-            .iter()
-            .find(|c| c.id == call.conversation)
-            .map_or("Someone".into(), |c| c.name.clone());
-        let status = match &call.phase {
-            CallPhase::Calling => "Calling",
-            CallPhase::Ringing => "Calls you",
-            CallPhase::Connecting => "Connecting",
-            CallPhase::Talking if call.paused => "Your microphone is paused",
-            CallPhase::Talking if call.they_are_muted => "Their microphone is off",
-            CallPhase::Talking => match call.route {
-                Some(Route::Direct) => "In a call · Direct",
-                Some(Route::Relay) => "In a call · Relay",
-                None => "In a call",
+/// The call of this conversation, if it has one.
+pub(crate) fn call_with(conversation: ConversationId, cx: &App) -> Option<&Call> {
+    cx.global::<Host>().call.as_ref().filter(|call| call.conversation == conversation)
+}
+
+impl Call {
+    pub(crate) fn over(&self) -> bool {
+        matches!(self.phase, CallPhase::Ended(_))
+    }
+
+    pub(crate) fn color(&self, theme: Theme) -> Hsla {
+        if self.over() { theme.mid } else { theme.live }
+    }
+
+    pub(crate) fn status(&self) -> SharedString {
+        let time = format!("{}:{:02}", self.seconds / 60, self.seconds % 60);
+        match &self.phase {
+            CallPhase::Calling => "Calling".into(),
+            CallPhase::Ringing => "Calling you".into(),
+            CallPhase::Connecting => "Connecting".into(),
+            CallPhase::Talking if self.paused => "Microphone paused".into(),
+            CallPhase::Talking if self.they_are_muted => format!("{time} · Muted there").into(),
+            CallPhase::Talking => match self.route {
+                Some(Route::Direct) => format!("{time} · Direct").into(),
+                Some(Route::Relay) => format!("{time} · Relay").into(),
+                None => time.into(),
             },
-            CallPhase::Ended(why) => ended(why),
+            CallPhase::Ended(why) => ended(why).into(),
+        }
+    }
+
+    /// Speaker, mute and hang up.
+    pub(crate) fn buttons(&self, size: f32, theme: Theme) -> Vec<Stateful<Div>> {
+        if self.over() || self.phase == CallPhase::Ringing {
+            return vec![];
+        }
+        let switch = |icon, label, on: bool, action| {
+            let (back, ink) = if on { (theme.ink, theme.bg) } else { (theme.sel, theme.ink) };
+            round(icon, label, size, back, ink, action)
         };
-        let (red, green) = (rgb(0xc9_36_2c).into(), rgb(0x1f_84_47).into());
-        let buttons = match call.phase {
-            CallPhase::Ringing => vec![
-                round("hang-up", "Decline", red, white(), CallAction::HangUp),
-                round("phone", "Answer", green, white(), CallAction::Answer),
-            ],
-            CallPhase::Ended(_) => vec![],
-            _ => {
-                let (icon, label) =
-                    if call.muted { ("mic-off", "Unmute") } else { ("mic", "Mute") };
-                let (back, ink) =
-                    if call.muted { (theme.ink, theme.bg) } else { (theme.sel, theme.ink) };
-                vec![
-                    round(icon, label, back, ink, CallAction::Mute(!call.muted)),
-                    round("hang-up", "Hang up", red, white(), CallAction::HangUp),
-                ]
-            }
-        };
-        Some(
-            div()
-                .debug_selector(|| "call".into())
-                .flex_none()
-                .w_full()
-                .flex()
-                .items_center()
-                .gap(px(12.))
-                .px(px(14.))
-                .py(px(8.))
-                .bg(theme.up)
-                .border_b_1()
-                .border_color(theme.line)
-                .child(parts::avatar(&name, 36.))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .child(
-                            div()
-                                .truncate()
-                                .text_size(px(15.))
-                                .line_height(px(20.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(name),
-                        )
-                        .child(parts::small(status, theme.mid, cx)),
-                )
-                .children(buttons),
-        )
+        let speaker = self.speaker.map(|on| {
+            let label = if on { "Use the earpiece" } else { "Use the speaker" };
+            switch("speaker", label, on, CallAction::Speaker(!on))
+        });
+        let (icon, label) = if self.muted { ("mic-off", "Unmute") } else { ("mic", "Mute") };
+        let mute = switch(icon, label, self.muted, CallAction::Mute(!self.muted));
+        let end = round("hang-up", "Hang up", size, red(), white(), CallAction::HangUp);
+        speaker.into_iter().chain([mute, end]).collect()
     }
 }
 
-fn round(
-    icon: &'static str,
-    label: &'static str,
-    back: Hsla,
-    ink: Hsla,
-    action: CallAction,
-) -> Stateful<Div> {
+impl Loft {
+    /// What floats over the screen: the card while it rings, or the pill away from the
+    /// conversation.
+    pub(crate) fn call_over(
+        &self,
+        wide: bool,
+        strip: bool,
+        theme: Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let call = cx.global::<Host>().call.clone()?;
+        let id = call.conversation;
+        let known = self.snapshot.conversations.iter().find(|c| c.id == id);
+        let name = known.map_or("Someone".into(), |c| c.name.clone());
+        let float = div()
+            .debug_selector(|| "call".into())
+            .occlude()
+            .absolute()
+            .bg(theme.up)
+            .border_1()
+            .border_color(theme.line)
+            .shadow_lg();
+        if call.phase == CallPhase::Ringing {
+            return Some(
+                float
+                    .bottom(px(if wide { 18. } else { 4. }))
+                    .right(px(if wide { 18. } else { 10. }))
+                    .map(|d| if wide { d.w(px(340.)) } else { d.left(px(10.)) })
+                    .rounded(px(if wide { 18. } else { 32. }))
+                    .p(px(16.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(16.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(14.))
+                            .child(parts::avatar(&name, 48.))
+                            .child(two_lines(name, &call, 17., theme)),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .gap(px(10.))
+                            .child(long("hang-up", "Decline", red(), CallAction::HangUp))
+                            .child(long(
+                                "phone",
+                                "Answer",
+                                rgb(0x1F8447).into(),
+                                CallAction::Answer,
+                            )),
+                    ),
+            );
+        }
+        if self.place == Place::Conversation(id) {
+            return None;
+        }
+        // Under the header, where it does not cover the newest messages.
+        let below_header = if strip { 84. } else { 62. };
+        let pill = float
+            .map(|d| match (wide, self.place) {
+                (true, _) => d.right(px(18.)).top(px(66.)),
+                (false, Place::Home) => d.left(px(10.)).right(px(10.)).bottom(px(4.)),
+                (false, _) => d.left(px(10.)).right(px(10.)).top(px(below_header)),
+            })
+            .rounded(px(29.))
+            .p(px(6.))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .child(
+                div()
+                    .id("to the call")
+                    .role(Role::Button)
+                    .aria_label("Open the conversation of the call")
+                    .debug_selector(|| "to the call".into())
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .pr(px(10.))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.go(Place::Conversation(id), window, cx);
+                    }))
+                    .child(parts::avatar(&name, 44.))
+                    .child(two_lines(name, &call, 15., theme)),
+            )
+            .children(call.buttons(44., theme));
+        Some(pill)
+    }
+}
+
+fn red() -> Hsla {
+    rgb(0xC9362C).into()
+}
+
+fn two_lines(name: String, call: &Call, size: f32, theme: Theme) -> Div {
+    div()
+        .flex_1()
+        .min_w_0()
+        .child(
+            div()
+                .truncate()
+                .text_size(px(size))
+                .line_height(px(size + 6.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(name),
+        )
+        .child(
+            div()
+                .truncate()
+                .text_size(px(13.))
+                .line_height(px(18.))
+                .text_color(call.color(theme))
+                .child(call.status()),
+        )
+}
+
+fn button(label: &'static str, back: Hsla, action: CallAction) -> Stateful<Div> {
     div()
         .id(label)
         .role(Role::Button)
         .aria_label(label)
         .debug_selector(move || label.into())
         .flex()
-        .flex_none()
         .items_center()
         .justify_center()
-        .size(px(44.))
         .rounded_full()
         .bg(back)
         .cursor_pointer()
@@ -104,7 +204,33 @@ fn round(
                 act(action);
             }
         })
-        .child(parts::icon(icon, 21., ink))
+}
+
+fn round(
+    icon: &'static str,
+    label: &'static str,
+    size: f32,
+    back: Hsla,
+    ink: Hsla,
+    action: CallAction,
+) -> Stateful<Div> {
+    button(label, back, action).flex_none().size(px(size)).child(parts::icon(
+        icon,
+        (size * 0.47).round(),
+        ink,
+    ))
+}
+
+fn long(icon: &'static str, label: &'static str, back: Hsla, action: CallAction) -> Stateful<Div> {
+    button(label, back, action)
+        .flex_1()
+        .h(px(50.))
+        .gap(px(10.))
+        .text_color(white())
+        .text_size(px(16.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(parts::icon(icon, 20., white()))
+        .child(label)
 }
 
 /// `why` comes from `web/call.js`, `loft-client` or the other side.

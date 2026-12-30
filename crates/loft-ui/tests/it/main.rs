@@ -243,8 +243,16 @@ fn calls_and_answers(cx: &mut TestAppContext) {
     kim.tap("Call");
     let Some(CallAction::Start(conversation)) = done.borrow_mut().pop() else { panic!() };
     let show = |kim: &mut Person, phase, muted| {
-        let call =
-            Call { conversation, phase, route: None, muted, paused: false, they_are_muted: false };
+        let call = Call {
+            conversation,
+            phase,
+            route: None,
+            muted,
+            paused: false,
+            they_are_muted: false,
+            speaker: Some(true),
+            seconds: 61,
+        };
         kim.cx.update(|_, cx| loft_ui::set_call(Some(call), cx));
         kim.settle();
     };
@@ -256,9 +264,19 @@ fn calls_and_answers(cx: &mut TestAppContext) {
     kim.tap("Mute");
     show(&mut kim, CallPhase::Talking, true);
     kim.tap("Unmute");
+    kim.tap("Use the earpiece");
+    // On other screens it is a pill, and that leads back.
+    kim.sees_no("to the call");
+    let loft = kim.loft.clone();
+    kim.cx.update(|window, cx| loft.update(cx, |loft, cx| loft.go_back(window, cx)));
+    kim.settle();
     kim.tap("Hang up");
+    kim.tap("to the call");
+    kim.sees("composer");
+    kim.sees_no("to the call");
     use CallAction::*;
-    assert_eq!(*done.borrow(), [Answer, HangUp, Mute(true), Mute(false), HangUp]);
+    let all = [Answer, HangUp, Mute(true), Mute(false), Speaker(false), HangUp];
+    assert_eq!(*done.borrow(), all);
     show(&mut kim, CallPhase::Ended("no answer".into()), false);
     kim.sees_no("Hang up");
     kim.sees("Call");

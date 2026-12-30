@@ -1,6 +1,6 @@
 //! The screens other than a conversation. Each file adds its screens to `Loft`.
 
-mod call;
+pub(crate) mod call;
 mod home;
 mod invite;
 mod settings;

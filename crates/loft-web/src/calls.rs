@@ -17,6 +17,7 @@ pub fn act(action: CallAction) {
         CallAction::Start(ConversationId(id)) => host::call("startCall", &HEXLOWER.encode(&id)),
         CallAction::Answer => host::call("answerCall", ""),
         CallAction::HangUp => host::call("hangUp", ""),
+        CallAction::Speaker(on) => host::call("speaker", if on { "yes" } else { "no" }),
         CallAction::Mute(on) => host::call("mute", if on { "yes" } else { "no" }),
     };
 }
@@ -126,5 +127,7 @@ fn shown(state: &JsValue) -> Option<Call> {
         muted: on("muted"),
         paused: on("micPaused"),
         they_are_muted: !on("peerMic"),
+        speaker: get(state, "speaker").as_bool(),
+        seconds: get(state, "seconds").as_f64().unwrap_or_default() as u32,
     })
 }

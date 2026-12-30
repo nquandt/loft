@@ -81,6 +81,17 @@ pub fn start() {
                         host::call("setSafe", if safe { "yes" } else { "no" });
                     });
                     let open = window.window_handle();
+                    let (loft_back, app) = (loft.clone(), cx.to_async());
+                    host::listen("back", move |_| {
+                        let result = app.clone().update(|cx| {
+                            open.update(cx, |_, window, cx| {
+                                loft_back.update(cx, |loft, cx| loft.go_back(window, cx));
+                            })
+                        });
+                        if let Err(error) = result {
+                            log::error!("could not go back: {error:#}");
+                        }
+                    });
                     let app = cx.to_async();
                     host::listen("openLink", move |link| {
                         let result = app.clone().update(|cx| {

@@ -10,6 +10,7 @@ use crate::{
     parts::{self, Kind},
     text::when,
     theme::Theme,
+    views::call::call_with,
 };
 
 /// An invite in the list: its title, and what it waits for.
@@ -187,6 +188,16 @@ impl Loft {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let touch = cx.global::<Host>().touch;
+        let call = match place {
+            Place::Conversation(id) => call_with(id, cx).filter(|call| !call.over()),
+            _ => None,
+        };
+        let color = match call {
+            Some(call) => call.color(theme),
+            None if new > 0 => theme.mid,
+            None => theme.low,
+        };
+        let text = call.map_or(text.into(), |call| call.status());
         let selected = self.place == place;
         let picture = if touch { 44. } else { 30. };
         let id: SharedString = format!("{place:?}").into();
@@ -288,7 +299,7 @@ impl Loft {
                                     .truncate()
                                     .text_size(px(if touch { 14. } else { 12. }))
                                     .line_height(px(if touch { 20. } else { 17. }))
-                                    .text_color(if new > 0 { theme.mid } else { theme.low })
+                                    .text_color(color)
                                     .child(text),
                             )
                             .when(new > 0, |d| {

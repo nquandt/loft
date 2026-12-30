@@ -1,5 +1,5 @@
 // Starts the web app, and does for it what only a page can do. The app finds the object `loft`
-// (src/host.rs) and adds its own functions to it: openLink, wake, askSafe, those for calls and, for tests, state.
+// (src/host.rs) and adds its own functions to it: openLink, wake, askSafe, back, those for calls and, for tests, state.
 import { createCall } from './call.js';
 import { keepUpdated } from './update.js';
 
@@ -221,6 +221,7 @@ globalThis.loft = {
   answerCall() { call.answer(); },
   hangUp() { call.hangUp(); },
   mute(text) { call.mute(text === 'yes'); },
+  speaker(text) { call.speaker(text === 'yes'); },
   callEvent(message) {
     if (message.kind === 'ring') announce(message.name);
     note('theirs', message);
@@ -238,6 +239,19 @@ globalThis.loft = {
     link = '';
   },
 };
+
+// Home-screen apps have no swipe from the left edge to go back, so this is one.
+let swipe = null;
+addEventListener('touchstart', ({ touches }) => {
+  const [{ clientX: x, clientY: y }] = touches;
+  swipe = touches.length === 1 && x < 28 ? { x, y } : null;
+}, { capture: true, passive: true });
+addEventListener('touchend', ({ changedTouches: [{ clientX, clientY }] }) => {
+  const [right, down] = swipe ? [clientX - swipe.x, Math.abs(clientY - swipe.y)] : [0, 0];
+  swipe = null;
+  if (right > 60 && right > 2 * down) loft.back?.('');
+}, { capture: true, passive: true });
+addEventListener('touchcancel', () => { swipe = null; }, { capture: true, passive: true });
 
 async function start() {
   let registered = Promise.resolve();

@@ -15,7 +15,7 @@ macro_rules! icons {
     };
 }
 icons!("attic" "back" "bell" "check" "clock" "dots" "down" "gear" "hang-up" "laptop" "link" "mic" "mic-off" "offline" "phone"
-    "plus" "right" "send" "warn" "x");
+    "plus" "right" "send" "speaker" "warn" "x");
 
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> anyhow::Result<Option<Cow<'static, [u8]>>> {

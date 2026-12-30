@@ -20,10 +20,11 @@ use gpui::{
 use loft_client::{Command, Content, Conversation, Delivery, Handle, Message, MessageId, Route};
 
 use crate::{
-    CallAction, CallPhase, Host, parts,
+    CallAction, Host, parts,
     text::{clock, day, highlights, links, right_to_left, word_at},
     text_box::{self, BoxEvent, TextBox, Typing},
     theme::Theme,
+    views::call::call_with,
 };
 
 /// Messages of one person within this time share one name and picture.
@@ -435,13 +436,25 @@ impl ConversationView {
         let touch = cx.global::<Host>().touch;
         let name = self.conversation.name.clone();
         let host = cx.global::<Host>();
-        let busy =
-            host.call.as_ref().is_some_and(|call| !matches!(call.phase, CallPhase::Ended(_)));
         let (here, id) = (self.conversation.here, self.conversation.id);
+        let busy = host.call.as_ref().is_some_and(|call| !call.over());
+        let mine = call_with(id, cx).cloned();
+        let live = mine.as_ref().is_some_and(|call| !call.over());
         let call = host.calls.clone().filter(|_| here && !busy).map(|act| {
             parts::icon_button("phone", "Call", theme, cx)
                 .on_click(move |_, _, _| act(CallAction::Start(id)))
         });
+        let size = if touch { 42. } else { 32. };
+        let buttons = mine.as_ref().map(|call| call.buttons(size, theme)).unwrap_or_default();
+        let picture = if touch { 30. } else { 22. };
+        let status = match (&mine, here, self.conversation.route) {
+            (Some(call), ..) => call.status(),
+            (None, false, _) => "Not here now".into(),
+            (None, true, None) => "Here now".into(),
+            (None, true, Some(Route::Direct)) => "Here now · Direct".into(),
+            (None, true, Some(Route::Relay)) => "Here now · Relay".into(),
+        };
+        let color = mine.as_ref().map_or(theme.low, |call| call.color(theme));
         div()
             .flex()
             .flex_none()
@@ -458,7 +471,16 @@ impl ConversationView {
                         .on_click(cx.listener(|_, _, _, cx| cx.emit(Back))),
                 )
             })
-            .child(parts::avatar(&name, if touch { 30. } else { 22. }))
+            // The ring has its place always, so nothing moves when a call begins.
+            .child(
+                div()
+                    .flex_none()
+                    .p(px(2.))
+                    .border_2()
+                    .border_color(if live { theme.live } else { gpui::transparent_black() })
+                    .rounded_full()
+                    .child(parts::avatar(&name, picture)),
+            )
             .child(
                 div()
                     .flex_1()
@@ -482,16 +504,12 @@ impl ConversationView {
                             .flex_none()
                             .text_size(px(if touch { 13. } else { 12. }))
                             .line_height(px(18.))
-                            .text_color(theme.low)
-                            .child(match (self.conversation.here, self.conversation.route) {
-                                (false, _) => "Not here now",
-                                (true, None) => "Here now",
-                                (true, Some(Route::Direct)) => "Here now · Direct",
-                                (true, Some(Route::Relay)) => "Here now · Relay",
-                            }),
+                            .text_color(color)
+                            .child(status),
                     ),
             )
             .children(call)
+            .children(buttons)
     }
 
     fn composer_box(&self, theme: Theme, cx: &mut Context<Self>) -> impl IntoElement {

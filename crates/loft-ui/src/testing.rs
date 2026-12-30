@@ -100,6 +100,8 @@ pub fn visit(loft: &mut Loft, scene: &str, window: &mut Window, cx: &mut Context
                     muted: false,
                     paused: false,
                     they_are_muted: false,
+                    speaker: Some(true),
+                    seconds: 134,
                 }),
                 cx,
             );
