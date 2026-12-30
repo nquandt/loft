@@ -73,15 +73,19 @@ impl Loft {
                 section("Attic")
                     .child(parts::card(theme).child(match snapshot.attic {
                         Attic::None => row(Some("attic"), "No attic".into(), None),
-                        Attic::Connected => {
-                            row(Some("attic"), "Your attic".into(), Some("Connected"))
-                        }
-                        Attic::Away => {
-                            row(Some("attic"), "Your attic".into(), Some("Not reachable"))
-                        }
+                        Attic::Connected => row(
+                            Some("attic"),
+                            if snapshot.owns_attic { "Your attic" } else { "Attic" }.into(),
+                            Some("Connected"),
+                        ),
+                        Attic::Away => row(
+                            Some("attic"),
+                            if snapshot.owns_attic { "Your attic" } else { "Attic" }.into(),
+                            Some("Not reachable"),
+                        ),
                     }))
-                    .when(snapshot.attic == Attic::None, |d| {
-                        d.child(go("Connect an attic", Place::Attic))
+                    .when(!snapshot.owns_attic, |d| {
+                        d.child(go("I have an attic link", Place::Attic))
                     }),
             )
             .child(section("Notifications").child(self.notifications(theme, cx)))
@@ -131,7 +135,7 @@ impl Loft {
         theme: Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let connected = self.snapshot.attic != Attic::None;
+        let connected = self.snapshot.owns_attic;
         let content = div()
             .child(parts::title("An attic keeps your messages", cx))
             .child(parts::say(

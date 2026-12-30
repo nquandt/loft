@@ -67,6 +67,14 @@ impl World {
         world
     }
 
+    /// A client whose program was built for this attic.
+    pub fn add_client_with_attic(&mut self) -> usize {
+        let attic = Some(self.peer(ATTIC).connection_key);
+        let core = Core::load(vec![], Config { attic, ..config() }, self.now);
+        self.clients.push(Client { core, disk: Disk::new(), on: true });
+        self.clients.len() - 1
+    }
+
     pub fn add_client(&mut self) -> usize {
         let core = Core::load(vec![], config(), self.now);
         self.clients.push(Client { core, disk: Disk::new(), on: true });

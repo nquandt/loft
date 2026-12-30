@@ -74,6 +74,7 @@ pub struct Core {
     visited: BTreeSet<ConnectionKey>,
     /// Another history of this device exists.
     old_copy: bool,
+    owns_attic: bool,
     peers: HashMap<DeviceId, PeerState>,
     problem: Option<String>,
     now: u64,
@@ -131,6 +132,7 @@ impl Core {
             waiting_link: None,
             visited: BTreeSet::new(),
             old_copy: read(rows::OLD_COPY).is_some(),
+            owns_attic: read(rows::OWNS_ATTIC).is_some(),
             peers: HashMap::new(),
             problem: None,
             now: now_ms,
@@ -925,7 +927,10 @@ impl Core {
                 self.attics.claims.retain(|link| Some(link.attic) != key);
                 if self.attics.claims.len() != before {
                     self.save_attics();
-                    if !accepted {
+                    if accepted {
+                        self.owns_attic = true;
+                        self.put(rows::OWNS_ATTIC, &true);
+                    } else {
                         self.problem = Some("This attic already belongs to someone.".into());
                     }
                     self.send_have(from);
@@ -1281,6 +1286,7 @@ impl Core {
             } else {
                 Attic::Connected
             },
+            owns_attic: self.owns_attic,
             online: !self.peers.is_empty(),
             problem: self.problem.clone(),
         }

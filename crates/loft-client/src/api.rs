@@ -12,6 +12,9 @@ pub struct Snapshot {
     pub invites: Vec<Invite>,
     pub devices: Vec<Device>,
     pub attic: Attic,
+    /// This device made its person the owner of an attic. Without an owner an attic keeps no
+    /// conversations.
+    pub owns_attic: bool,
     pub online: bool,
     /// The last problem worth telling the person, in plain words.
     pub problem: Option<String>,

@@ -365,3 +365,22 @@ fn people_who_connected_before_they_met_see_each_other() {
     w.run(3);
     assert!(w.talk(0).here && w.talk(1).here);
 }
+
+#[test]
+fn an_attic_that_gets_its_owner_late_delivers_what_waited() {
+    let mut w = World::new(0);
+    w.add_client_with_attic();
+    w.add_client_with_attic();
+    w.create(0, "Kim");
+    w.create(1, "Sam");
+    w.meet(0, 1);
+    w.say(0, "waits");
+    w.run(5);
+    assert!(w.see(1).conversations.is_empty() && !w.see(0).owns_attic);
+    w.claim(0);
+    w.run(10);
+    assert!(w.see(0).owns_attic);
+    assert_eq!(w.texts(1), [text("waits")]);
+    w.say(1, "answer");
+    assert_eq!(w.texts(0), w.texts(1));
+}

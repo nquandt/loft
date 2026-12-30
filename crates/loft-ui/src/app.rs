@@ -262,6 +262,9 @@ impl Loft {
 
     pub(crate) fn open_pasted(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let link = self.link.read(cx).text().trim().to_string();
+        if self.place == Place::New && link.contains("#a=") {
+            return self.open_link(&link, window, cx);
+        }
         self.link_problem = match self.place {
             _ if link.is_empty() => return,
             Place::Attic if !link.contains("#a=") => Some("This is not an attic link."),

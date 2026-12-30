@@ -90,7 +90,9 @@ impl Loft {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let Some(invite) = self.snapshot.invites.iter().find(|i| i.id == id) else {
-            return self.moment(wide, theme, cx);
+            let text = "You two are connected. The conversation appears here in a moment.";
+            let content = div().child(parts::say(text, theme, cx));
+            return self.page("New conversation", wide, theme, cx, content);
         };
         let cancel = |label: &'static str, cx: &mut Context<Self>| {
             parts::button(
