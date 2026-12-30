@@ -55,6 +55,7 @@ fn one_of_each() -> Vec<Message> {
             vapid_private: vec![7; 32],
         })),
         Message::SharePeers { peers: vec![peer(1), peer(2)] },
+        Message::ShareAttics { attics: vec![peer(1).connection_key] },
     ]
 }
 

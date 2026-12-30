@@ -120,7 +120,7 @@ impl Loft {
             .gap(px(8.))
             .child(parts::card(theme).child(parts::small(text, theme.ink, cx)))
             .when(ask && self.snapshot.attic == Attic::None, |d| {
-                d.child(parts::small("They need an attic, so connect one too.", theme.low, cx))
+                d.child(parts::small("They need an attic.", theme.low, cx))
             })
             .when_some(host.turn_on_notifications.filter(|_| ask), |d, turn_on| {
                 d.child(parts::button("Turn on", Kind::Quiet, true, theme, cx, move |_, _, cx| {
@@ -137,9 +137,9 @@ impl Loft {
     ) -> AnyElement {
         let connected = self.snapshot.owns_attic;
         let content = div()
-            .child(parts::title("An attic keeps your messages", cx))
+            .child(parts::title("An attic is an extra", cx))
             .child(parts::say(
-                "It is a small program on a computer that is always on. It passes on messages while one of you is away. It cannot read them.",
+                "loft works without one while you are both here. An attic is a small program on a computer that is always on. It keeps messages while one of you is away, and it cannot read them.",
                 theme,
                 cx,
             ))
@@ -195,6 +195,7 @@ impl Loft {
                 .child(div().w(px(10.)).flex_none().text_color(theme.low).child(number))
                 .child(div().flex_1().min_w_0().child(text))
         };
+        let link = self.snapshot.device_link.clone();
         let content = div()
             .child(parts::title("Add another device", cx))
             .child(
@@ -204,10 +205,22 @@ impl Loft {
                         "On the other device, open loft.femur.dev or the loft program.",
                     ))
                     .child(step("2", "Choose: I already use loft on another device."))
-                    .child(step("3", "Type your 24 words.")),
+                    .child(step("3", "Type your 24 words, and paste the link below.")),
             )
+            .child(parts::button(
+                self.copy_label("Copy the link", &link),
+                Kind::Main,
+                true,
+                theme,
+                cx,
+                cx.listener(move |this, _, _, cx| this.copy(link.clone(), cx)),
+            ))
             .child(parts::small(
-                "The attic brings your conversations over. If you have your own attic, the other device asks for its link too.",
+                if self.snapshot.attic == Attic::Connected {
+                    "The link says where your devices are. Nobody can use it without your 24 words."
+                } else {
+                    "Keep loft open here until the other device is ready. The link says where your devices are. Nobody can use it without your 24 words."
+                },
                 theme.low,
                 cx,
             ));

@@ -8,15 +8,12 @@ use std::{
     time::Duration,
 };
 
-use data_encoding::HEXLOWER_PERMISSIVE;
 use loft_client::{Config, Handle, channel};
-use loft_net::{ConnectionKey, Relays};
+use loft_net::Relays;
 use loft_store::{KeySource, Store};
 use tokio::sync::oneshot;
 
 const SITE: Option<&str> = option_env!("LOFT_SITE");
-/// The public connection key of the attic for people who have none of their own.
-const ATTIC: Option<&str> = option_env!("LOFT_ATTIC");
 
 /// The client's thread.
 pub struct Running {
@@ -41,15 +38,7 @@ impl Running {
 
 /// `data` keeps everything in that folder, also the key: for tests, and for a second copy.
 pub fn start(data: Option<PathBuf>, relay: Option<String>) -> io::Result<(Handle, Running)> {
-    let config = Config {
-        site: SITE.unwrap_or("https://loft.femur.dev").into(),
-        attic: ATTIC.map(|key| {
-            let key = HEXLOWER_PERMISSIVE.decode(key.as_bytes()).ok();
-            key.and_then(|key| key.try_into().ok())
-                .map(ConnectionKey)
-                .expect("LOFT_ATTIC has 64 hex characters")
-        }),
-    };
+    let config = Config { site: SITE.unwrap_or("https://loft.femur.dev").into() };
     let relays = relay.map_or(Relays::Public, |url| Relays::Custom(vec![url]));
     let key = match &data {
         Some(folder) => KeySource::File(folder.join("key")),

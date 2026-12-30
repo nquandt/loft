@@ -220,7 +220,8 @@ mod tests {
     fn link() -> InviteLink {
         InviteLink {
             from: Words::new([1; 32]).approval_key().person(),
-            attic: [0; 32],
+            at: [0; 32],
+            attic: None,
             secret: [5; 32],
         }
     }

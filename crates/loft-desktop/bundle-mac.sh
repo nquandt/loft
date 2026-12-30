@@ -1,7 +1,7 @@
 #!/bin/sh
 # Builds loft.app for this kind of Mac and puts it, zipped too, into target/mac.
 #   crates/loft-desktop/bundle-mac.sh
-# LOFT_SITE and LOFT_ATTIC are built in if they are set (see src/client.rs).
+# LOFT_SITE is built in if it is set (see src/client.rs).
 # The app is signed only for this computer. Another Mac asks once: System Settings, Privacy &
 # Security, Open Anyway. That ends with an Apple developer certificate.
 set -eu

@@ -6,7 +6,6 @@
 //   ORIGIN=https://…   the public address. Needed behind a login wall such as Cloudflare Access:
 //                      Safari loads a manifest without the login cookie, so the page carries it.
 //   LOFT_SITE=https://… the address in invite links, if it is not ORIGIN or https://loft.femur.dev
-//   LOFT_ATTIC=hex     the public connection key of the attic for people without their own
 //   OUT=folder         another place than target/site
 //   PORT=8790          for the server
 //   LOGIN_WALL=1       the server acts like a login wall, for tests

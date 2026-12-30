@@ -15,6 +15,8 @@ pub struct Snapshot {
     /// This device made its person the owner of an attic. Without an owner an attic keeps no
     /// conversations.
     pub owns_attic: bool,
+    /// A new device of this person needs it, next to the words.
+    pub device_link: String,
     pub online: bool,
     /// The last problem worth telling the person, in plain words.
     pub problem: Option<String>,

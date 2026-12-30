@@ -33,7 +33,7 @@ pub struct World {
 pub const ATTIC: usize = usize::MAX;
 
 fn config() -> Config {
-    Config { site: "https://loft.example".into(), attic: None }
+    Config { site: "https://loft.example".into() }
 }
 
 fn rows(disk: &Disk) -> Vec<(Vec<u8>, Vec<u8>)> {
@@ -65,14 +65,6 @@ impl World {
             world.add_client();
         }
         world
-    }
-
-    /// A client whose program was built for this attic.
-    pub fn add_client_with_attic(&mut self) -> usize {
-        let attic = Some(self.peer(ATTIC).connection_key);
-        let core = Core::load(vec![], Config { attic, ..config() }, self.now);
-        self.clients.push(Client { core, disk: Disk::new(), on: true });
-        self.clients.len() - 1
     }
 
     pub fn add_client(&mut self) -> usize {

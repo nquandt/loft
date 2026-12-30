@@ -6,6 +6,7 @@ use std::{
     ops::Range,
     rc::Rc,
     sync::Arc,
+    time::Duration,
 };
 
 use gpui::{
@@ -13,8 +14,8 @@ use gpui::{
     ElementId, Entity, EventEmitter, FocusHandle, FollowMode, FontWeight, GlobalElementId,
     HighlightStyle, InspectorElementId, LayoutId, ListAlignment, ListState, LongPressEvent,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Role, Stateful,
-    StyledText, Subscription, TextLayout, TouchPhase, Window, anchored, canvas, deferred, div,
-    list, point, prelude::*, px,
+    StyledText, Subscription, Task, TextLayout, TouchPhase, Window, anchored, canvas, deferred,
+    div, list, point, prelude::*, px,
 };
 use loft_client::{Command, Content, Conversation, Delivery, Handle, Message, MessageId};
 
@@ -56,6 +57,9 @@ pub struct ConversationView {
     handle: Handle,
     conversation: Arc<Conversation>,
     dress: Vec<Dress>,
+    /// Runs for a moment after a new message of mine. Its state changes fast then, and only
+    /// "Delivered" is worth showing.
+    fresh: Option<Task<()>>,
     list: ListState,
     composer: Entity<TextBox>,
     rows: Rows,
@@ -100,6 +104,7 @@ impl ConversationView {
             handle,
             conversation,
             dress,
+            fresh: None,
             list,
             composer,
             rows: Rows::default(),
@@ -131,6 +136,16 @@ impl ConversationView {
         }
         if !Arc::ptr_eq(&old.messages, &new.messages) {
             let dress = dress(&new.messages);
+            let newest = |c: &Conversation| c.messages.iter().rfind(|m| m.mine).map(|m| m.id);
+            if newest(new) != newest(&old) {
+                self.fresh = Some(cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(FRESH).await;
+                    let _ = this.update(cx, |this, cx| {
+                        this.fresh = None;
+                        cx.notify();
+                    });
+                }));
+            }
             let same = |a: usize, b: usize| {
                 old.messages[a].id == new.messages[b].id
                     && old.messages[a].content == new.messages[b].content
@@ -369,9 +384,12 @@ impl ConversationView {
                     .line_height(line)
                     .children(head)
                     .child(content)
-                    .children(
-                        dress.state.map(|state| delivery(state, &self.conversation.name, theme)),
-                    ),
+                    .children(dress.state.map(|state| {
+                        // It keeps its place, so nothing jumps when the text appears.
+                        let hidden = self.fresh.is_some() && state != Delivery::Delivered;
+                        delivery(state, &self.conversation.name, theme)
+                            .when(hidden, |d| d.invisible())
+                    })),
             )
             .when(!touch, |d| {
                 let open = cx.listener(move |this, event: &ClickEvent, _, cx| {
@@ -695,24 +713,20 @@ pub fn shown(content: &Content) -> &str {
     }
 }
 
+const FRESH: Duration = Duration::from_secs(4);
+
 fn dress(messages: &[Message]) -> Vec<Dress> {
-    // A state counts for all of my messages before it, so only the last one of each shows it.
-    let mut newer: Option<Delivery> = None;
-    let mut states: Vec<_> = messages
+    // Only the newest one shows its state, so there is one line and it moves only with a message.
+    let newest = messages
         .iter()
-        .rev()
-        .map(|message| {
-            let state = message.delivery.filter(|_| message.content != Content::Deleted)?;
-            (newer.replace(state) != Some(state)).then_some(state)
-        })
-        .collect();
-    states.reverse();
+        .rposition(|message| message.delivery.is_some() && message.content != Content::Deleted);
     let mut last_day = String::new();
     let mut previous: Option<&Message> = None;
     messages
         .iter()
-        .zip(states)
-        .map(|(message, state)| {
+        .enumerate()
+        .map(|(ix, message)| {
+            let state = message.delivery.filter(|_| Some(ix) == newest);
             let today = day(message.at_ms);
             let new_day = (today != last_day).then(|| today.clone());
             last_day = today;
@@ -728,7 +742,7 @@ fn dress(messages: &[Message]) -> Vec<Dress> {
         .collect()
 }
 
-fn delivery(state: Delivery, name: &str, theme: Theme) -> impl IntoElement {
+fn delivery(state: Delivery, name: &str, theme: Theme) -> Div {
     let (icon, text) = match state {
         Delivery::Waiting => ("clock", "Waiting on this device".to_string()),
         Delivery::InAttic => ("attic", format!("In the attic until {name} is back")),
@@ -854,7 +868,7 @@ mod tests {
             message(6, true, 11, Some(Waiting)),
         ]);
         let states: Vec<_> = dress.iter().map(|d| d.state).collect();
-        assert_eq!(states, [None, Some(Delivered), None, Some(InAttic), None, Some(Waiting)]);
+        assert_eq!(states, [None, None, None, None, None, Some(Waiting)]);
         let heads: Vec<_> = dress.iter().map(|d| d.head).collect();
         assert_eq!(heads, [true, false, true, true, true, false]);
         assert_eq!(dress.iter().filter(|d| d.day.is_some()).count(), 1);

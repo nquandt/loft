@@ -33,7 +33,7 @@ impl Start {
         let mut text_box = |typing, name| cx.new(|cx| TextBox::new(typing, name, window, cx));
         let name = text_box(Typing::Name, "Your name");
         let words = text_box(Typing::Words, "Your 24 words");
-        let attic = text_box(Typing::Link, "Attic link");
+        let attic = text_box(Typing::Link, "Link from your other device");
         let answers =
             [text_box(Typing::Link, "Type the word"), text_box(Typing::Link, "Type the word")];
         let mut submits = Vec::new();
@@ -101,7 +101,7 @@ impl Start {
     }
 
     pub fn use_link(&mut self, link: &str, window: &mut Window, cx: &mut Context<Loft>) {
-        if link.contains("#a=") {
+        if link.contains("#a=") || link.contains("#d=") {
             self.attic.update(cx, |b, cx| b.set_text(link, window, cx));
         }
     }
@@ -167,7 +167,7 @@ impl Loft {
                     .child(parts::field(&start.words, 10., theme).min_h(px(120.)).items_start())
                     .child(self.with_paste(&start.attic, theme, cx))
                     .child(parts::small(
-                        "Only if you have your own attic: the link that it showed at its first start.",
+                        "It is on your other device under Settings, Add another device. The link of your attic works too.",
                         theme.low,
                         cx,
                     ))

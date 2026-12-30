@@ -1,7 +1,7 @@
 //! From an invite link to a conversation: make or open the link, call, compare three words.
 
 use gpui::{AnyElement, Context, Div, FontWeight, div, prelude::*, px};
-use loft_client::{Command, InviteId, InviteState};
+use loft_client::{Attic, Command, InviteId, InviteState};
 
 use crate::{
     Host,
@@ -137,7 +137,11 @@ impl Loft {
                         cx.listener(move |this, _, _, cx| this.copy(copied.clone(), cx)),
                     ))
                     .child(parts::small(
-                        "When they open it, you compare three words. This page changes by itself.",
+                        if self.snapshot.attic == Attic::Connected {
+                            "When they open it, you compare three words. This page changes by itself."
+                        } else {
+                            "Keep loft open until your friend has opened the link. Then you compare three words. This page changes by itself."
+                        },
                         theme.low,
                         cx,
                     ))

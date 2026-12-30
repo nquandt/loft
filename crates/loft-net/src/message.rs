@@ -4,7 +4,7 @@ use loft_data::{RoomId, SignedDeviceList, SignedEntry};
 use loft_log::Have;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
-use crate::{Peer, wire::MAX_FRAME};
+use crate::{ConnectionKey, Peer, wire::MAX_FRAME};
 
 /// What two devices say to each other after the Hello.
 ///
@@ -66,6 +66,10 @@ pub enum Message {
     SharePeers {
         peers: Vec<Peer>,
     },
+    /// The attics that the sender's person owns. They keep the rooms of that person.
+    ShareAttics {
+        attics: Vec<ConnectionKey>,
+    },
 }
 
 /// Who knows the address may read the mailbox and append to it.
@@ -100,6 +104,7 @@ mod kind {
     pub const CLAIMED: u16 = 15;
     pub const PUSH_SUBSCRIPTION: u16 = 16;
     pub const SHARE_PEERS: u16 = 20;
+    pub const SHARE_ATTICS: u16 = 21;
 }
 
 /// Known kind, but the fields do not decode.
@@ -153,6 +158,7 @@ impl Message {
             Self::Claimed { accepted } => fields(kind::CLAIMED, accepted),
             Self::PushSubscription(subscription) => fields(kind::PUSH_SUBSCRIPTION, subscription),
             Self::SharePeers { peers } => fields(kind::SHARE_PEERS, peers),
+            Self::ShareAttics { attics } => fields(kind::SHARE_ATTICS, attics),
         }?;
         (bytes.len() <= MAX_FRAME).then_some(bytes)
     }
@@ -194,6 +200,7 @@ impl Message {
             kind::CLAIMED => Self::Claimed { accepted: fields(rest)? },
             kind::PUSH_SUBSCRIPTION => Self::PushSubscription(fields(rest)?),
             kind::SHARE_PEERS => Self::SharePeers { peers: fields(rest)? },
+            kind::SHARE_ATTICS => Self::ShareAttics { attics: fields(rest)? },
             _ => return Ok(None),
         }))
     }

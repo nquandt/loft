@@ -321,7 +321,8 @@ impl Attic {
             | Wire::MailboxBlobs { .. }
             | Wire::Claimed { .. }
             | Wire::Receipts { .. }
-            | Wire::SharePeers { .. } => {}
+            | Wire::SharePeers { .. }
+            | Wire::ShareAttics { .. } => {}
         }
     }
 

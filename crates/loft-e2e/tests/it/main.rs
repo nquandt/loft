@@ -366,21 +366,160 @@ fn people_who_connected_before_they_met_see_each_other() {
     assert!(w.talk(0).here && w.talk(1).here);
 }
 
-#[test]
-fn an_attic_that_gets_its_owner_late_delivers_what_waited() {
-    let mut w = World::new(0);
-    w.add_client_with_attic();
-    w.add_client_with_attic();
-    w.create(0, "Kim");
+/// Two people with no attic anywhere.
+fn no_attic() -> (World, String) {
+    let mut w = World::new(2);
+    w.attic_off();
+    w.direct = true;
+    let words = w.create(0, "Kim");
     w.create(1, "Sam");
     w.meet(0, 1);
-    w.say(0, "waits");
-    w.run(5);
-    assert!(w.see(1).conversations.is_empty() && !w.see(0).owns_attic);
-    w.claim(0);
-    w.run(10);
-    assert!(w.see(0).owns_attic);
-    assert_eq!(w.texts(1), [text("waits")]);
-    w.say(1, "answer");
+    (w, words)
+}
+
+#[test]
+fn two_people_meet_and_talk_without_an_attic() {
+    let (mut w, _) = no_attic();
+    assert_eq!((w.talk(0).name.as_str(), w.talk(1).name.as_str()), ("Sam", "Kim"));
+    w.say(0, "one");
+    w.say(1, "two");
+    assert_eq!(w.texts(0), [text("one"), text("two")]);
     assert_eq!(w.texts(0), w.texts(1));
+    assert!(w.talk(0).here && w.talk(1).here);
+    // They find each other again, whoever comes back.
+    for i in [0, 1] {
+        w.off(i);
+        w.say(1 - i, "later");
+        w.on(i);
+        w.run(3);
+        assert_eq!(w.texts(0), w.texts(1));
+        assert!(w.see(i).invites.is_empty());
+    }
+    assert_eq!(w.texts(0).len(), 4);
+}
+
+#[test]
+fn a_name_shows_before_the_other_side_connects() {
+    let mut w = World::new(2);
+    w.create(0, "Kim");
+    w.claim(0);
+    w.create(1, "Sam");
+    w.tell(0, Command::Invite);
+    let InviteState::Link(link) = w.see(0).invites[0].state.clone() else { panic!() };
+    w.tell(1, Command::OpenLink(link));
+    w.run(12);
+    w.off(1);
+    let invite = w.see(0).invites[0].id;
+    w.tell(0, Command::WordsMatch { invite, matches: true });
+    assert_eq!(w.talk(0).name, "Sam");
+    w.on(0);
+    assert_eq!(w.talk(0).name, "Sam");
+}
+
+#[test]
+fn an_invite_without_an_attic_survives_restarts() {
+    for restarted in [0, 1] {
+        let mut w = World::new(2);
+        w.attic_off();
+        w.direct = true;
+        w.create(0, "Kim");
+        w.create(1, "Sam");
+        w.tell(0, Command::Invite);
+        let InviteState::Link(link) = w.see(0).invites[0].state.clone() else { panic!() };
+        w.off(0);
+        w.tell(1, Command::OpenLink(link));
+        w.run(5);
+        w.on(0);
+        w.run(12);
+        w.on(restarted);
+        w.run(12);
+        let invite = w.see(0).invites[0].clone();
+        assert!(matches!(invite.state, InviteState::Compare { .. }), "{:?}", invite.state);
+        // Sam is away while Kim confirms.
+        w.off(1);
+        w.tell(0, Command::WordsMatch { invite: invite.id, matches: true });
+        w.on(restarted);
+        w.on(1);
+        w.run(12);
+        w.say(1, "made it");
+        w.run(3);
+        assert_eq!(w.texts(0), [text("made it")]);
+    }
+}
+
+#[test]
+fn different_words_without_an_attic_add_nobody() {
+    let mut w = World::new(2);
+    w.attic_off();
+    w.direct = true;
+    w.create(0, "Kim");
+    w.create(1, "Sam");
+    w.tell(0, Command::Invite);
+    let InviteState::Link(link) = w.see(0).invites[0].state.clone() else { panic!() };
+    w.tell(1, Command::OpenLink(link));
+    w.run(12);
+    let invite = w.see(0).invites[0].id;
+    w.tell(0, Command::WordsMatch { invite, matches: false });
+    w.run(12);
+    assert!(matches!(w.see(1).invites[0].state, InviteState::Ended(_)));
+    assert!(w.see(0).conversations.is_empty() && w.see(1).conversations.is_empty());
+}
+
+#[test]
+fn a_second_device_needs_no_attic() {
+    let (mut w, words) = no_attic();
+    w.say(0, "old");
+    let new = w.add_client();
+    let link = Some(w.see(0).device_link);
+    let add = |link| Command::AddThisDevice {
+        words: words.clone(),
+        attic_link: link,
+        device_label: "desk".into(),
+    };
+    w.tell(new, add(None));
+    assert!(w.see(new).problem.is_some());
+    w.tell(new, add(link));
+    w.run(20);
+    assert_eq!((w.see(new).my_name.as_str(), w.see(0).devices.len()), ("Kim", 2));
+    assert_eq!(w.texts(new), [text("old")]);
+    w.say(new, "from the desk");
+    // The first device goes away. The others still find each other, also after a restart.
+    w.off(0);
+    w.on(new);
+    w.on(1);
+    w.run(5);
+    w.say(1, "hello desk");
+    w.run(3);
+    assert_eq!(w.texts(new), [text("old"), text("from the desk"), text("hello desk")]);
+    assert_eq!(w.texts(1), w.texts(new));
+    w.on(0);
+    w.run(5);
+    assert_eq!(w.texts(0), w.texts(new));
+}
+
+#[test]
+fn strangers_learn_nothing_from_a_client() {
+    let (mut w, _) = no_attic();
+    w.say(0, "secret");
+    let eve = w.add_client();
+    w.create(eve, "Eve");
+    w.join(0, eve);
+    w.run(20);
+    assert!(w.see(eve).conversations.is_empty());
+    assert!(w.clients[eve].disk.keys().all(|key| key != b"hints"), "no addresses");
+}
+
+#[test]
+fn an_attic_that_comes_later_takes_everything_in() {
+    let (mut w, _) = no_attic();
+    w.say(0, "before");
+    w.attic_on();
+    w.claim(0);
+    w.direct = false;
+    w.off(1);
+    w.say(0, "while you were away");
+    w.on(1);
+    w.run(8);
+    w.off(0);
+    assert_eq!(w.texts(1), [text("before"), text("while you were away")]);
 }
