@@ -1,5 +1,5 @@
 // Starts the web app, and does for it what only a page can do. The app finds the object `loft`
-// (src/host.rs) and adds its own functions to it: openLink, wake, askSafe, back, those for calls and, for tests, state.
+// (src/host.rs) and adds its own functions to it: openLink, scanned, wake, askSafe, back, those for calls and, for tests, state.
 import { createCall } from './call.js';
 import { keepUpdated } from './update.js';
 
@@ -213,6 +213,12 @@ globalThis.loft = {
     const { pushManager } = await navigator.serviceWorker.ready;
     return await pushManager.getSubscription() ? null : newSubscription();
   },
+  // The camera over the app. What it reads goes to the app.
+  scan() {
+    import('./camera.js').then(({ scan }) => scan())
+      .then((text) => { if (text) loft.scanned(text); })
+      .catch((error) => console.warn('could not scan:', error));
+  },
   share(url) { navigator.share({ url }).catch(() => {}); },
   setState(text) { shown = text; },
   canCall: 'RTCPeerConnection' in window && !!navigator.mediaDevices,
@@ -253,6 +259,14 @@ addEventListener('touchend', ({ changedTouches: [{ clientX, clientY }] }) => {
 }, { capture: true, passive: true });
 addEventListener('touchcancel', () => { swipe = null; }, { capture: true, passive: true });
 
+// A phone has a camera. A computer may have none, and then there is no button for it.
+async function hasCamera() {
+  if (!navigator.mediaDevices?.getUserMedia) return false;
+  if (matches('(pointer: coarse)')) return true;
+  const devices = await navigator.mediaDevices.enumerateDevices().catch(() => []);
+  return devices.some(({ kind }) => kind === 'videoinput');
+}
+
 async function start() {
   let registered = Promise.resolve();
   if ('serviceWorker' in navigator) {
@@ -283,6 +297,7 @@ async function start() {
     link = '';
     navigator.locks.request('loft', () => { location.reload(); return hold(); });
   }
+  loft.canScan = await hasCamera();
   const { default: init } = await import('./loft.js');
   await init({ module_or_path: 'loft_bg.wasm' });
 }

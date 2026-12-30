@@ -45,6 +45,11 @@ pub fn start() {
                 notifications: notifications(&host::text("notifications").unwrap_or_default()),
                 turn_on_notifications: Some(Rc::new(move |cx| turn_on(push.clone(), cx))),
                 calls: host::flag("canCall").then(|| Rc::new(calls::act) as Rc<_>),
+                scan: host::flag("canScan").then(|| {
+                    Rc::new(|| {
+                        host::call("scan", "");
+                    }) as Rc<_>
+                }),
                 share: host::flag("canShare").then(|| {
                     Rc::new(|link: &str| {
                         host::call("share", link);
@@ -90,6 +95,17 @@ pub fn start() {
                         });
                         if let Err(error) = result {
                             log::error!("could not go back: {error:#}");
+                        }
+                    });
+                    let (scanning, app) = (loft.clone(), cx.to_async());
+                    host::listen("scanned", move |link| {
+                        let result = app.clone().update(|cx| {
+                            open.update(cx, |_, window, cx| {
+                                scanning.update(cx, |loft, cx| loft.scanned(&link, window, cx));
+                            })
+                        });
+                        if let Err(error) = result {
+                            log::error!("could not use the code: {error:#}");
                         }
                     });
                     let app = cx.to_async();

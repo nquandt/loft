@@ -95,7 +95,7 @@ async function cForWasm() {
 
 async function build() {
   mkdirSync(tools, { recursive: true });
-  run('cargo', ['build', '--profile', 'web', '-p', 'loft-web', '-p', 'loft-worker', '--target', 'wasm32-unknown-unknown'], {
+  run('cargo', ['build', '--profile', 'web', '-p', 'loft-web', '-p', 'loft-worker', '-p', 'loft-scan', '--target', 'wasm32-unknown-unknown'], {
     ...await cForWasm(),
     ...(process.env.ORIGIN && { LOFT_SITE: process.env.LOFT_SITE ?? new URL(process.env.ORIGIN).origin }),
   });
@@ -104,7 +104,7 @@ async function build() {
   mkdirSync(fresh, { recursive: true });
   const [bindgen, optimize] = [wasmBindgen(), await wasmOpt()];
   // A service worker is one classic script: Safari loads its imports without the login cookie.
-  for (const [crate, name, kind] of [['loft-web', 'loft', 'web'], ['loft-worker', 'worker', 'no-modules']]) {
+  for (const [crate, name, kind] of [['loft-web', 'loft', 'web'], ['loft-worker', 'worker', 'no-modules'], ['loft-scan', 'scan', 'web']]) {
     run(bindgen, ['--target', kind, '--no-typescript', '--out-dir', fresh, '--out-name', name, join(target, `wasm32-unknown-unknown/web/${crate}.wasm`)]);
     const wasm = join(fresh, `${name}_bg.wasm`);
     run(process.execPath, [optimize, '-Oz', '--enable-bulk-memory', '--enable-bulk-memory-opt', '--enable-nontrapping-float-to-int', '--enable-sign-ext',
@@ -131,7 +131,7 @@ async function build() {
   const [glue, code, worker] = [seal('loft.js'), seal('loft_bg.wasm'), seal('worker_bg.wasm')];
   change('host.js', [["'./loft.js'", `'./${glue}'`], ["'loft_bg.wasm'", `'${code}'`]]);
   // The day is for people, the rest names the content. Any change makes a new version.
-  const parts = ['host.js', 'update.js', 'call.js', 'relay-audio.js', 'worklet.js', 'index.html', 'sw.js', 'manifest.webmanifest', 'icon-180.png', 'icon-192.png'];
+  const parts = ['camera.js', 'scan.js', 'scan_bg.wasm', 'host.js', 'update.js', 'call.js', 'relay-audio.js', 'worklet.js', 'index.html', 'sw.js', 'manifest.webmanifest', 'icon-180.png', 'icon-192.png'];
   const version = `${new Date().toISOString().slice(0, 10)}-${hash([glue, code, worker, process.env.ORIGIN, ...parts.map((name) => hash(readFileSync(join(fresh, name))))].join()).slice(0, 6)}`;
   const update = seal('update.js');
   const worklet = seal('worklet.js');
@@ -139,7 +139,12 @@ async function build() {
   const relayAudio = seal('relay-audio.js');
   change('call.js', [["'./relay-audio.js'", `'./${relayAudio}'`]]);
   const call = seal('call.js');
-  change('host.js', [["'./call.js'", `'./${call}'`], ["'./update.js'", `'./${update}'`], ['__VERSION__', version]]);
+  // The page loads them only when someone scans. The service worker keeps them, so that a page still
+  // finds its own after an update of the site.
+  const [scan, scanCode] = [seal('scan.js'), seal('scan_bg.wasm')];
+  change('camera.js', [["'./scan.js'", `'./${scan}'`], ["'scan_bg.wasm'", `'${scanCode}'`]]);
+  const camera = seal('camera.js');
+  change('host.js', [["'./camera.js'", `'./${camera}'`], ["'./call.js'", `'./${call}'`], ["'./update.js'", `'./${update}'`], ['__VERSION__', version]]);
   write('version.json', JSON.stringify({ version }));
   const host = seal('host.js');
   change('index.html', [['src="host.js"', `src="${host}"`]]);
@@ -150,14 +155,14 @@ async function build() {
     for (const icon of manifest.icons) icon.src = absolute(icon.src);
     change('index.html', [['href="manifest.webmanifest"', `href="data:application/manifest+json,${encodeURIComponent(JSON.stringify(manifest))}"`]]);
   }
-  const files = [glue, code, host, update, call, relayAudio, worklet, worker, 'icon-180.png', 'icon-192.png'].map((name) => `/${name}`);
+  const files = [glue, code, host, update, call, camera, scan, scanCode, relayAudio, worklet, worker, 'icon-180.png', 'icon-192.png'].map((name) => `/${name}`);
   change('sw.js', [["['__FILES__']", JSON.stringify(files)], ["'__WORKER__'", `'/${worker}'`], ["'__WORKER__'", `'/${worker}'`]]);
   write('sw.js', `${read('sw.js')}\n${read('worker.js')}`);
   rmSync(join(fresh, 'worker.js'));
   change('sw.js', [['__VERSION__', version]]);
   // For hosts of static files that read this file, such as Cloudflare Pages.
   write('_headers', ['/*', ...Object.entries(HEADERS).map(([name, value]) => `  ${name}: ${value}`),
-    ...[glue, code, host, update, call, relayAudio, worklet, worker, 'sw.js', 'version.json'].flatMap((name) => [`/${name}`, `  cache-control: ${cacheFor(name)}`]), ''].join('\n'));
+    ...[glue, code, host, update, call, relayAudio, worklet, worker, camera, scan, scanCode, 'sw.js', 'version.json'].flatMap((name) => [`/${name}`, `  cache-control: ${cacheFor(name)}`]), ''].join('\n'));
 
   for (const name of readdirSync(fresh).filter((n) => /\.(wasm|js|html)$/.test(n))) {
     const data = readFileSync(join(fresh, name));
