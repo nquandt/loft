@@ -32,6 +32,9 @@ impl Body {
     pub const CONTROL: u16 = 1;
     /// Sealed with a room key.
     pub const SEALED: u16 = 2;
+    /// Sealed too, but it only changes how something else shows. Nobody gets told about it, and
+    /// versions that do not know this kind show nothing in its place.
+    pub const QUIET: u16 = 3;
 }
 
 /// An entry as it is sent and stored: the exact bytes that were signed.

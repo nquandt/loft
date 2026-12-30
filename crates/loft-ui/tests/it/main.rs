@@ -658,3 +658,150 @@ fn notes_are_a_conversation_with_nobody(cx: &mut TestAppContext) {
     let (notes, other) = (kim.find("row Notes").unwrap(), kim.find("row Kim").unwrap());
     assert!(notes.top() < other.top(), "the newest is at the top");
 }
+
+fn open_menu(sam: &mut Person, name: &str) {
+    let at = sam.find(name).expect("the message shows").center();
+    sam.cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
+    sam.cx.simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
+    sam.settle();
+}
+
+#[gpui::test]
+fn a_pinned_message_is_found_again_and_nothing_moves(cx: &mut TestAppContext) {
+    let mut sam = Person::new("talk", WIDE, cx);
+    sam.sees_no("Pinned messages");
+    let places =
+        |sam: &mut Person| ["message 9", "composer", "messages"].map(|n| sam.find(n).unwrap());
+    let before = places(&mut sam);
+    // Also what the other person wrote.
+    open_menu(&mut sam, "message 7");
+    sam.tap("Pin");
+    let (id, pinned) = {
+        let chat = sam.client.snapshot().conversations[0].clone();
+        (chat.messages[7].id, chat.pinned.clone())
+    };
+    assert_eq!(pinned, [id]);
+    assert_eq!(places(&mut sam), before);
+    sam.tap("Pinned messages");
+    assert_eq!(places(&mut sam), before);
+    sam.sees("found 0");
+    sam.sees_no("found 1");
+    sam.tap("found 0");
+    sam.sees_no("finder");
+    assert_eq!(places(&mut sam), before, "it is on the screen already");
+    open_menu(&mut sam, "message 7");
+    sam.tap("Unpin");
+    assert!(sam.client.snapshot().conversations[0].pinned.is_empty());
+    sam.sees_no("Pinned messages");
+}
+
+#[gpui::test]
+fn a_phone_reaches_the_pins_through_the_name(cx: &mut TestAppContext) {
+    let mut sam = Person::new("found", PHONE, cx);
+    sam.sees("pin count");
+    let button = sam.find("to the pins").unwrap();
+    assert!(button.size.height >= px(44.));
+    sam.tap("to the pins");
+    sam.sees("found 1");
+    sam.sees_no("composer");
+    // The second one is far up: line 120.
+    sam.tap("found 1");
+    let (list, message) = (sam.find("messages").unwrap(), sam.find("message 120").unwrap());
+    assert!(message.top() > list.top() && message.bottom() < list.bottom());
+    // Those before it show too.
+    sam.sees("message 119");
+    sam.tap("Back");
+    sam.sees("row Kim");
+}
+
+#[gpui::test]
+fn a_jump_shows_the_message_wherever_it_is(cx: &mut TestAppContext) {
+    for form in [WIDE, PHONE] {
+        let mut sam = Person::new("found", form, cx);
+        for line in [0, 299, 150, 3, 296, 149] {
+            sam.tap("Search in this chat");
+            sam.write(&format!("line-{line}."));
+            sam.tap("found 0");
+            let (list, message) =
+                (sam.find("messages").unwrap(), sam.find(&format!("message {line}")).unwrap());
+            assert!(message.top() >= list.top() - px(1.), "line {line}");
+            assert!(message.bottom() <= list.bottom() + px(1.), "line {line}");
+        }
+    }
+}
+
+#[gpui::test]
+fn searches_all_conversations_and_comes_back_to_the_list(cx: &mut TestAppContext) {
+    let mut sam = Person::new("home", PHONE, cx);
+    sam.tap("Search everything");
+    sam.sees_no("found 0");
+    sam.sees_no("everywhere");
+    sam.write("CABLE thursday");
+    sam.sees("found 0");
+    sam.sees_no("found 1");
+    sam.keys("backspace backspace backspace backspace backspace backspace backspace backspace");
+    sam.keys("backspace backspace backspace backspace backspace backspace");
+    sam.write("rope");
+    // One from the notes, one from Kim.
+    sam.sees("found 1");
+    sam.tap("found 1");
+    sam.sees("message 3");
+    sam.tap("Back");
+    sam.sees("found 1");
+    sam.tap("found 0");
+    sam.sees("message 1");
+    sam.sees_no("message 3");
+    sam.tap("Back");
+    sam.tap("Close search");
+    sam.sees("row Kim");
+}
+
+#[gpui::test]
+fn the_keys_open_the_search_and_choose(cx: &mut TestAppContext) {
+    let mut sam = Person::new("home", WIDE, cx);
+    sam.keys("cmd-k");
+    sam.write("rope");
+    sam.sees("found 1");
+    sam.keys("down enter");
+    sam.sees_no("finder");
+    sam.sees("message 3");
+    // In the conversation, and only there.
+    sam.keys("ctrl-f");
+    sam.write("rope");
+    sam.sees("found 0");
+    sam.sees_no("found 1");
+    sam.tap("everywhere");
+    sam.sees("found 1");
+    sam.keys("escape");
+    sam.sees_no("finder");
+    // Back to the message box.
+    sam.write("hi");
+    sam.keys("enter");
+    let last = sam.client.snapshot().conversations[0].messages.last().unwrap().content.clone();
+    assert_eq!(last, Content::Text("hi".into()));
+    assert!(sam.cx.update(|_, cx| sam.loft.read(cx).may_restart(cx)));
+    sam.keys("cmd-k");
+    assert!(!sam.cx.update(|_, cx| sam.loft.read(cx).may_restart(cx)));
+}
+
+#[gpui::test]
+fn what_was_deleted_leaves_the_open_search(cx: &mut TestAppContext) {
+    let mut sam = Person::new("talk", WIDE, cx);
+    sam.keys("cmd-k");
+    sam.write("fifteen");
+    sam.sees("found 0");
+    let chat = sam.client.snapshot().conversations[0].clone();
+    let (conversation, message) = (chat.id, chat.messages[9].id);
+    sam.client.send(loft_client::Command::Delete { conversation, message });
+    sam.cx.run_until_parked();
+    sam.settle();
+    sam.sees_no("found 0");
+}
+
+#[gpui::test]
+fn before_there_is_a_person_the_browser_keeps_its_keys(cx: &mut TestAppContext) {
+    let mut sam = Person::new("welcome", WIDE, cx);
+    sam.keys("cmd-k");
+    sam.keys("cmd-f");
+    sam.sees_no("finder");
+}

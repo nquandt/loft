@@ -3946,6 +3946,7 @@ dependencies = [
  "postcard",
  "serde",
  "tokio",
+ "unicode-normalization",
 ]
 
 [[package]]

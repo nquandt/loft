@@ -97,6 +97,8 @@ pub struct Conversation {
     pub route: Option<Route>,
     /// Oldest first.
     pub messages: Arc<Vec<Message>>,
+    /// The newest pin first. Each is one of `messages`.
+    pub pinned: Vec<MessageId>,
     /// Files that are being prepared. Each becomes a message when it is ready.
     pub sending: Vec<Sending>,
 }
@@ -360,6 +362,12 @@ pub enum Command {
     Delete {
         conversation: ConversationId,
         message: MessageId,
+    },
+    /// Pins a message for everyone in the conversation, or takes the pin off.
+    Pin {
+        conversation: ConversationId,
+        message: MessageId,
+        on: bool,
     },
     /// The person has seen this conversation up to its end.
     MarkRead(ConversationId),

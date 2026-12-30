@@ -353,6 +353,15 @@ impl Core {
                     self.say(id, &Payload::Delete(message));
                 }
             }
+            Command::Pin { conversation, message, on } => {
+                let (id, message) = (RoomId(conversation.0), RecordHash(message.0));
+                if let Some(room) = self.rooms.get(&id)
+                    && room.chat.can_pin(message)
+                    && room.chat.pinned().contains(&message) != on
+                {
+                    self.say(id, &Payload::Pin { message, on });
+                }
+            }
             Command::SendFiles { conversation, files } => {
                 self.send_files(RoomId(conversation.0), &files);
             }
@@ -677,21 +686,24 @@ impl Core {
 
     pub(crate) fn say(&mut self, id: RoomId, payload: &Payload) {
         let Some(plain) = payload.to_bytes() else { return };
+        let quiet = matches!(payload, Payload::Pin { .. });
+        let kind = if quiet { Body::QUIET } else { Body::SEALED };
         if self.rooms.get(&id).is_some_and(|room| room.with.is_none()) {
-            return self.tell_own(&Own::Note(plain));
+            return self.write_sealed(id, kind, &rows::encode(&Own::Note(plain)));
         }
-        self.write_sealed(id, &plain);
+        self.write_sealed(id, kind, &plain);
     }
 
     fn tell_own(&mut self, own: &Own) {
         if let Some(me) = &self.me {
-            self.write_sealed(RoomId::own(me.person), &rows::encode(own));
+            self.write_sealed(RoomId::own(me.person), Body::SEALED, &rows::encode(own));
         }
     }
 
-    fn write_sealed(&mut self, id: RoomId, plain: &[u8]) {
+    fn write_sealed(&mut self, id: RoomId, kind: u16, plain: &[u8]) {
         self.renew_key(id);
-        let body = self.rooms.get(&id).and_then(|r| r.seal(self.device.device(), plain, random()));
+        let room = self.rooms.get(&id);
+        let body = room.and_then(|r| r.seal(kind, self.device.device(), plain, random()));
         match body {
             Some(body) => self.write(id, body),
             None => self.problem = Some(NOT_SET_UP.into()),
@@ -1783,6 +1795,7 @@ impl Core {
                 here,
                 route: route.filter(|_| here),
                 messages: Arc::new(messages),
+                pinned: room.chat.pinned().into_iter().map(|hash| MessageId(hash.0)).collect(),
                 sending: self.sending(id),
             };
             self.shown.insert(id, Arc::new(shown));

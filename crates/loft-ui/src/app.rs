@@ -25,12 +25,13 @@ use crate::{
     views::{
         adding::{Adding, is_add_link},
         device::Removing,
+        search::{Finder, SearchAll, SearchHere},
         start::Start,
     },
 };
 
 /// From this width the list and the conversation stand side by side.
-const WIDE: f32 = 760.;
+pub(crate) const WIDE: f32 = 760.;
 /// iOS blurs 32 px below the status bar. The bars at the top have 10 px of their own above what
 /// they show, so this is enough.
 const BLURRED_STRIP: f32 = 22.;
@@ -89,6 +90,9 @@ pub struct Loft {
     pub(crate) copied: Option<String>,
     conversations: HashMap<ConversationId, (Entity<ConversationView>, Subscription)>,
     viewer: Option<(Entity<Viewer>, MessageId, Subscription)>,
+    pub(crate) finder: Option<(Entity<Finder>, Subscription)>,
+    /// It is out of sight, behind a message that was opened from it.
+    pub(crate) finder_waits: bool,
     /// Runs while nobody is reachable, and ends with `offline`.
     waiting: Option<Task<()>>,
     offline: bool,
@@ -144,6 +148,8 @@ impl Loft {
             copied: None,
             conversations: HashMap::new(),
             viewer: None,
+            finder: None,
+            finder_waits: false,
             waiting: None,
             offline: false,
             focus,
@@ -163,6 +169,10 @@ impl Loft {
             if let Some((view, _)) = self.conversations.get(&conversation.id) {
                 view.update(cx, |view, cx| view.show(conversation, cx));
             }
+        }
+
+        if let Some(finder) = self.finder().cloned() {
+            finder.update(cx, |finder, cx| finder.show(new.clone(), cx));
         }
 
         // The other person deleted the photo that is on the screen.
@@ -258,6 +268,10 @@ impl Loft {
             self.start.clear(window, cx);
         }
         self.removing = Removing::default();
+        if place != self.place {
+            self.finder = None;
+            self.finder_waits = false;
+        }
         self.place = place;
         self.copied = None;
         self.link_problem = None;
@@ -279,6 +293,12 @@ impl Loft {
         if self.viewer.is_some() {
             return self.close_viewer(window, cx);
         }
+        if self.finder().is_some() {
+            return self.close_finder(window, cx);
+        }
+        if self.back_to_finder(window, cx) {
+            return;
+        }
         self.contact = None;
         self.go(self.behind(), window, cx);
     }
@@ -287,6 +307,10 @@ impl Loft {
         self.viewer = None;
         // As if the person had just come to this page.
         self.go(self.place, window, cx);
+    }
+
+    pub(crate) fn is_viewing(&self) -> bool {
+        self.viewer.is_some()
     }
 
     /// Puts files into the message box of the open conversation.
@@ -319,14 +343,15 @@ impl Loft {
         };
         match self.snapshot.stage {
             Stage::Ready => {
-                calm && self.conversations.values().all(|(view, _)| !view.read(cx).has_draft(cx))
+                calm && self.finder().is_none()
+                    && self.conversations.values().all(|(view, _)| !view.read(cx).has_draft(cx))
             }
             Stage::Loading | Stage::Failed(_) | Stage::OpenElsewhere => true,
             Stage::Welcome | Stage::SaveWords(_) | Stage::OldCopy => false,
         }
     }
 
-    fn conversation(
+    pub(crate) fn conversation(
         &mut self,
         id: ConversationId,
         window: &mut Window,
@@ -338,7 +363,8 @@ impl Loft {
             let view = cx.new(|cx| ConversationView::new(handle, conversation, window, cx));
             let back =
                 cx.subscribe_in(&view, window, move |this, _, event, window, cx| match event {
-                    Event::Back => this.go(Place::Home, window, cx),
+                    Event::Back => this.go_back(window, cx),
+                    Event::Find { typing } => this.open_finder(true, *typing, window, cx),
                     Event::View(message, file) => {
                         let handle = this.handle.clone();
                         let file = file.clone();
@@ -701,13 +727,29 @@ impl Render for Loft {
                     .child(parts::say(why.clone(), theme, cx)),
             ),
         };
-        let flat = !wide && !matches!(self.place, Place::Home);
+        let finder = self.finder().filter(|_| ready).cloned();
+        let flat = !wide && (finder.is_some() || !matches!(self.place, Place::Home));
+        // A page of its own on a phone, and over everything on a wide window.
+        let (screen, over) = match finder {
+            Some(finder) if wide => (screen, Some(finder)),
+            Some(finder) => {
+                let page = div().flex_1().min_h_0().w_full().flex().flex_col().child(finder);
+                (page.into_any_element(), None)
+            }
+            None => (screen, None),
+        };
         div()
             .id("loft")
             // On a phone a tap beside a text box takes the focus and so closes the keyboard.
             .when(touch || !matches!(self.place, Place::Conversation(_)), |d| {
                 d.track_focus(&self.focus)
             })
+            .on_action(cx.listener(|this, _: &SearchAll, window, cx| {
+                this.search_key(false, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SearchHere, window, cx| {
+                this.search_key(true, window, cx);
+            }))
             .size_full()
             .relative()
             .bg(if flat && ready { theme.pan } else { theme.bg })
@@ -726,7 +768,8 @@ impl Render for Loft {
                     .children(problem)
                     .children(offline)
                     .child(screen)
-                    .children(call),
+                    .children(call)
+                    .children(over),
             )
             .children(self.viewer.as_ref().map(|(viewer, ..)| viewer.clone()))
     }

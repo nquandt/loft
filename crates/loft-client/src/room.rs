@@ -121,13 +121,14 @@ impl Room {
                     }
                 }
             }
-            Body::SEALED => self.apply_sealed(entry),
+            Body::SEALED | Body::QUIET => self.apply_sealed(entry),
             _ => {}
         }
     }
 
     fn apply_sealed(&mut self, entry: &Entry) {
         let header = entry.header();
+        let quiet = header.body.kind == Body::QUIET;
         let Some(author) = self.members.person_of(header.device) else { return };
         let sealed: Option<Sealed> = rows::decode(&header.body.data);
         let known = sealed.as_ref().and_then(|s| self.keys.get(&s.key));
@@ -135,26 +136,26 @@ impl Room {
             (Some(sealed), Some((_, _, key))) => key.open(header.room, header.device, sealed),
             (Some(_), None) => {
                 self.locked.push(entry.clone());
-                if self.with.is_some() {
+                if self.with.is_some() && !quiet {
                     self.chat.add(entry.position(), author, header.at_ms, Opened::Locked);
                 }
                 return;
             }
             (None, _) => None,
         };
-        if self.with.is_none() {
+        let payload = if self.with.is_none() {
             match plain.and_then(|p| rows::decode(&p)) {
-                Some(Own::Note(note)) => {
-                    let opened =
-                        Payload::from_bytes(&note).map_or(Opened::Unknown, Opened::Payload);
-                    self.chat.add(entry.position(), author, header.at_ms, opened);
-                }
-                other => self.own.extend(other),
+                Some(Own::Note(note)) => Payload::from_bytes(&note),
+                other => return self.own.extend(other),
             }
+        } else {
+            plain.and_then(|p| Payload::from_bytes(&p))
+        };
+        // Nobody was told about a quiet entry, so nothing that a person should read may be in it.
+        if quiet && !matches!(payload, Some(Payload::Pin { .. })) {
             return;
         }
-        let opened =
-            plain.and_then(|p| Payload::from_bytes(&p)).map_or(Opened::Unknown, Opened::Payload);
+        let opened = payload.map_or(Opened::Unknown, Opened::Payload);
         self.chat.add(entry.position(), author, header.at_ms, opened);
     }
 
@@ -186,10 +187,16 @@ impl Room {
         !self.keys.is_empty()
     }
 
-    /// Seals `plain` with the newest room key.
-    pub fn seal(&self, device: DeviceId, plain: &[u8], random: [u8; 24]) -> Option<Body> {
+    /// Seals `plain` with the newest room key, for a body of this kind.
+    pub fn seal(
+        &self,
+        kind: u16,
+        device: DeviceId,
+        plain: &[u8],
+        random: [u8; 24],
+    ) -> Option<Body> {
         let sealed = self.current_key()?.seal(self.id(), device, plain, random)?;
-        Some(Body { kind: Body::SEALED, data: rows::encode(&sealed) })
+        Some(Body { kind, data: rows::encode(&sealed) })
     }
 
     /// A key entry for `to`.
@@ -228,7 +235,8 @@ impl Room {
             && self.current_key().is_some()
             && self.chat.name(me.person) != Some(name)
         {
-            return self.seal(device.device(), &Payload::Name(name.into()).to_bytes()?, random);
+            let name = Payload::Name(name.into()).to_bytes()?;
+            return self.seal(Body::SEALED, device.device(), &name, random);
         }
         None
     }
