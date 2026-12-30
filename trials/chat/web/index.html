@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="theme-color" content="#131417" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#FFFFFF" media="(prefers-color-scheme: light)">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Chat trial">
+<title>Chat trial</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-180.png">
+<style>
+  :root { --bg: #131417; --ink: #ECEDF0; --acc: #FF9A6C; }
+  @media (prefers-color-scheme: light) { :root { --bg: #FFFFFF; --ink: #17181B; --acc: #D9541E; } }
+  * { box-sizing: border-box; margin: 0; }
+  html, body { height: 100%; overflow: hidden; overscroll-behavior: none; background: var(--bg); }
+  #splash { position: fixed; inset: 0; z-index: 2; display: grid; place-content: center; justify-items: center; gap: 14px; background: var(--bg); color: var(--ink); font: 14px system-ui, sans-serif; }
+  #splash i { width: 22px; height: 22px; border-radius: 50%; border: 2px solid var(--acc); border-top-color: transparent; animation: spin .8s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  #error { position: fixed; left: 8px; right: 8px; top: calc(8px + env(safe-area-inset-top)); z-index: 4; max-height: 45vh; overflow: auto; padding: 10px; border-radius: 8px; background: #B3261E; color: #fff; font: 12px/1.4 ui-monospace, Menlo, monospace; white-space: pre-wrap; word-break: break-word; -webkit-user-select: text; user-select: text; }
+  #meter { position: fixed; left: 50%; transform: translateX(-50%); top: calc(54px + env(safe-area-inset-top)); z-index: 3; width: max-content; max-width: 96vw; padding: 2px 6px; border-radius: 6px; background: #000C; color: #fff; font: 10px/1.4 ui-monospace, Menlo, monospace; pointer-events: none; white-space: pre-line; text-align: center; }
+</style>
+</head>
+<body>
+<div id="splash" role="status"><i></i><span>Loading</span></div>
+<script>
+// A phone has no console, so errors and panics show on the page. A tap closes the box.
+(function () {
+  var shown = '', recent = [];
+  function text(args) { return Array.prototype.map.call(args, function (a) { return a && a.stack ? a + '\n' + a.stack : String(a); }).join(' '); }
+  function show(message) {
+    message = String(message).slice(0, 2500);
+    if (shown.indexOf(message) >= 0) return;
+    shown += (shown ? '\n\n' : '') + message;
+    var box = document.getElementById('error') || document.createElement('pre');
+    box.id = 'error';
+    box.setAttribute('role', 'alert');
+    box.textContent = shown;
+    box.onclick = function () { box.remove(); shown = ''; };
+    document.body.appendChild(box);
+    var splash = document.getElementById('splash');
+    if (splash) splash.remove();
+  }
+  window.gpuBackend = '?';
+  ['info', 'warn', 'error'].forEach(function (level) {
+    var original = console[level];
+    console[level] = function () {
+      var line = text(arguments);
+      var backend = /initialized successfully with (\w+)/.exec(line);
+      if (backend) window.gpuBackend = { BrowserWebGpu: 'WebGPU', Gl: 'WebGL2' }[backend[1]] || backend[1];
+      recent.push(line);
+      if (recent.length > 8) recent.shift();
+      if (level === 'error') show(line);
+      return original.apply(console, arguments);
+    };
+  });
+  addEventListener('error', function (e) { show((e.error && (e.error + '\n' + e.error.stack)) || e.message || 'Could not load ' + (e.target && (e.target.src || e.target.href))); }, true);
+  addEventListener('unhandledrejection', function (e) { show((e.reason && e.reason + '\n' + e.reason.stack) || 'Unhandled rejection'); });
+  var ready = false;
+  addEventListener('chat-ready', function () {
+    ready = true;
+    window.readyAt = performance.now();
+    document.getElementById('splash').remove();
+  });
+  setTimeout(function () { if (!ready) show('No first frame after 25 s.\n' + recent.join('\n')); }, 25000);
+
+  // ?debug=1
+  if (!/[?&]debug=1/.test(location.search)) return;
+  addEventListener('chat-ready', function () {
+    var meter = document.createElement('div'), frames = 0, longest = [], last = performance.now(), since = last;
+    meter.id = 'meter';
+    meter.setAttribute('aria-hidden', 'true');
+    document.body.appendChild(meter);
+    (function tick(now) {
+      longest.push([now, now - last]);
+      while (longest[0][0] < now - 5000) longest.shift();
+      last = now;
+      frames++;
+      if (now - since >= 500) {
+        var v = visualViewport, c = document.querySelector('canvas');
+        meter.textContent = Math.round(frames * 1000 / (now - since)) + ' fps, longest ' +
+          Math.round(Math.max.apply(null, longest.map(function (f) { return f[1]; }))) + ' ms in 5 s, ' + window.gpuBackend + '\nview ' +
+          Math.round(v.width) + 'x' + Math.round(v.height) + ' +' + Math.round(v.offsetTop) + ', page ' + innerWidth + 'x' + innerHeight +
+          ', canvas ' + c.width + 'x' + c.height + ' @' + devicePixelRatio + ', start ' + Math.round(window.readyAt) + ' ms';
+        frames = 0; since = now;
+      }
+      requestAnimationFrame(tick);
+    })(last);
+  });
+})();
+</script>
+<script type="module">
+import init, { chat_state } from './chat.js';
+window.chatState = () => JSON.parse(chat_state() || 'null');
+await init({ module_or_path: 'chat_bg.wasm' });
+</script>
+</body>
+</html>

@@ -1,0 +1,36 @@
+# Throwaway trial. Its own workspace, so the parent repo does not build it.
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+edition = "2024"
+publish = false
+
+[workspace.dependencies]
+# Official GPUI, main on 2026-12-29. Not v0.3.0 (2026-12-09): commits after it fix the order of
+# right-to-left glyphs (#363, #484), the height of fallback glyphs (#319), joined emoji (#984),
+# list scrolling (#755), fling speed (#366) and paste over a selection (#691) on the web.
+gpui = { git = "https://github.com/zed-industries/gpui", rev = "8033604e6b36262fd4548998ff5d0091d824ff37" }
+gpui_platform = { git = "https://github.com/zed-industries/gpui", rev = "8033604e6b36262fd4548998ff5d0091d824ff37", default-features = false }
+gpui_platform_web = { git = "https://github.com/zed-industries/gpui", rev = "8033604e6b36262fd4548998ff5d0091d824ff37", default-features = false }
+
+[profile.dev]
+debug = 0
+incremental = false
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = "debuginfo"
+debug = 0
+incremental = false
+
+# The desktop app: quicker to build and run than the size-optimised web profile.
+[profile.desktop]
+inherits = "release"
+opt-level = 2
+lto = false
+codegen-units = 16
