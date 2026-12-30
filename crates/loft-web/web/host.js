@@ -1,6 +1,7 @@
 // Starts the web app, and does for it what only a page can do. The app finds the object `loft`
-// (src/host.rs) and adds its own functions to it: openLink, scanned, wake, askSafe, back, those for calls and, for tests, state.
+// (src/host.rs) and adds its own functions to it: openLink, scanned, wake, askSafe, back, fileChosen, those for calls and, for tests, state.
 import { createCall } from './call.js';
+import { createFiles } from './files.js';
 import { keepUpdated } from './update.js';
 
 const VERSION = '__VERSION__';
@@ -178,6 +179,11 @@ async function announce(name) {
   registration.showNotification(name || 'loft', { body: 'Calls you', icon: '/icon-192.png', tag: 'call' }).catch(() => {});
 }
 addEventListener('pagehide', (event) => { if (!event.persisted) call.hangUp(); });
+const files = createFiles({
+  // The app may be busy, such as with the tap that chose the file.
+  attach: (file) => setTimeout(() => loft.fileChosen?.(file)),
+  touch: matches('(pointer: coarse)'),
+});
 globalThis.loft = {
   demo: demo === '1' ? 'welcome' : demo,
   relay: local ? query.get('relay') : null,
@@ -234,6 +240,14 @@ globalThis.loft = {
     call.signal(message);
   },
   hearVoice(bytes) { call.frame(bytes); },
+  pickFiles() { files.pick(); },
+  readFile: (part) => files.read(part),
+  forgetFile(id) { files.forget(id); },
+  holdFile: (about) => files.hold(about),
+  addToFile(part) { files.add(part); },
+  drawFile: (about) => files.picture(about),
+  saveFile: (id) => files.save(id),
+  dropFile(id) { files.drop(id); },
   setSafe(text) { safe = text === 'yes'; },
   readState() { this.state?.(); return shown; },
   ready() {

@@ -14,8 +14,8 @@ macro_rules! icons {
         }
     };
 }
-icons!("attic" "back" "bell" "check" "clock" "dots" "down" "gear" "hang-up" "laptop" "link" "mic" "mic-off" "offline" "phone"
-    "plus" "right" "send" "speaker" "warn" "x");
+icons!("attic" "back" "bell" "check" "clock" "dots" "down" "file" "gear" "hang-up" "laptop" "link" "mic" "mic-off" "offline" "phone" "play"
+    "plus" "right" "save" "send" "share" "speaker" "warn" "x");
 
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> anyhow::Result<Option<Cow<'static, [u8]>>> {

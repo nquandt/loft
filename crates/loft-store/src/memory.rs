@@ -71,6 +71,12 @@ impl MemoryDisk {
         rows.map(|(key, row)| Ok((key.clone(), row.open(key)?))).collect()
     }
 
+    pub(crate) fn keys(&self, prefix: &[u8]) -> Result<Vec<Vec<u8>>> {
+        let state = self.state();
+        let keys = state.rows.range(prefix.to_vec()..).map(|(key, _)| key);
+        Ok(keys.take_while(|key| key.starts_with(prefix)).cloned().collect())
+    }
+
     pub(crate) fn get(&self, key: &[u8]) -> Result<Option<Vec<u8>>> {
         self.state().rows.get(key).map(|row| row.open(key)).transpose()
     }

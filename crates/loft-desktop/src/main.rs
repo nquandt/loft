@@ -5,7 +5,7 @@
 //!   loft --demo[=scene]    the interface with a client that only pretends
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use std::sync::Arc;
+use std::{rc::Rc, sync::Arc};
 
 use gpui::{
     App, Bounds, KeyBinding, Menu, MenuItem, QuitMode, TitlebarOptions, WindowBounds,
@@ -15,6 +15,7 @@ use loft_client::{Handle, Snapshot, Stage, channel};
 use loft_ui::{Assets, Host};
 
 mod client;
+mod files;
 #[cfg(feature = "shots")]
 mod shots;
 
@@ -82,7 +83,10 @@ fn main() {
                 Some(scene) => loft_ui::testing::start(scene, cx),
                 _ => real(data, relay, cx),
             };
-            loft_ui::open(handle, host(), options, cx, move |loft, window, cx| {
+            let files = Rc::new(files::Disk::default());
+            let host = Host { files: Some(files.clone()), ..host() };
+            loft_ui::open(handle, host, options, cx, move |loft, window, cx| {
+                files.connect(loft.clone(), window.window_handle());
                 #[cfg(feature = "demo")]
                 if let Some(scene) = &demo {
                     loft.update(cx, |loft, cx| loft_ui::testing::visit(loft, scene, window, cx));

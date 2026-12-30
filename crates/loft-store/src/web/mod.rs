@@ -63,14 +63,7 @@ impl Disk {
     }
 
     pub(crate) async fn load(&self, prefix: &[u8]) -> Result<Rows> {
-        let start = bytes(prefix);
-        let range = match prefix_end(prefix) {
-            Some(end) => {
-                IdbKeyRange::bound_with_lower_open_and_upper_open(&start, &bytes(&end), false, true)
-            }
-            None => IdbKeyRange::lower_bound(&start),
-        };
-        let range = range.map_err(failed)?;
+        let range = starts_with(prefix)?;
         let tx = self.connection.begin(&[VALUES], "readonly")?;
         let store = tx.store(VALUES)?;
         let keys = store.get_all_keys_with_key(&range).map_err(failed)?;
@@ -93,6 +86,15 @@ impl Disk {
             }
         }
         Ok(rows)
+    }
+
+    pub(crate) async fn keys(&self, prefix: &[u8]) -> Result<Vec<Vec<u8>>> {
+        let tx = self.connection.begin(&[VALUES], "readonly")?;
+        let keys = tx.store(VALUES)?.get_all_keys_with_key(&starts_with(prefix)?.into());
+        let keys = keys.map_err(failed)?;
+        tx.done().await?;
+        let keys: Array = result(&keys)?.unchecked_into();
+        Ok(keys.iter().map(|key| Uint8Array::new(&key).to_vec()).collect())
     }
 
     pub(crate) async fn get(&self, key: &[u8]) -> Result<Option<Vec<u8>>> {
@@ -417,6 +419,17 @@ async fn settled(work: &[Promise]) -> Result<Vec<Option<Uint8Array>>> {
         }
     };
     results.unchecked_into::<Array>().iter().map(read).collect()
+}
+
+fn starts_with(prefix: &[u8]) -> Result<IdbKeyRange> {
+    let start = bytes(prefix);
+    let range = match prefix_end(prefix) {
+        Some(end) => {
+            IdbKeyRange::bound_with_lower_open_and_upper_open(&start, &bytes(&end), false, true)
+        }
+        None => IdbKeyRange::lower_bound(&start),
+    };
+    range.map_err(failed)
 }
 
 fn value_data(key: &[u8]) -> Vec<u8> {

@@ -23,7 +23,16 @@ const PHONE: (f32, f32) = (390., 760.);
 
 impl Person {
     fn new(scene: &'static str, (width, height): (f32, f32), cx: &mut TestAppContext) -> Self {
-        let host = Host { touch: width < 500., ..Host::default() };
+        Self::with(scene, (width, height), Host::default(), cx)
+    }
+
+    fn with(
+        scene: &'static str,
+        (width, height): (f32, f32),
+        host: Host,
+        cx: &mut TestAppContext,
+    ) -> Self {
+        let host = Host { touch: width < 500., ..host };
         let bounds = Bounds::new(Point::default(), size(px(width), px(height)));
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -465,4 +474,139 @@ fn every_scene_draws(cx: &mut TestAppContext) {
             Person::new(scene, form, cx);
         }
     }
+}
+
+fn with_files(
+    scene: &'static str,
+    size: (f32, f32),
+    cx: &mut TestAppContext,
+) -> (Person, Rc<testing::System>) {
+    let system = Rc::new(testing::System::default());
+    let host = Host { files: Some(system.clone()), ..Host::default() };
+    (Person::with(scene, size, host, cx), system)
+}
+
+#[gpui::test]
+fn chosen_files_wait_in_the_box_and_go_with_the_text(cx: &mut TestAppContext) {
+    let (mut sam, system) = with_files("talk", PHONE, cx);
+    let before = sam.find("messages").unwrap().size.height;
+    sam.tap("Add a photo or file");
+    assert_eq!(system.picked.get(), 1);
+    let loft = sam.loft.clone();
+    sam.cx.update(|window, cx| {
+        loft.update(cx, |loft, cx| loft.attach(testing::chosen(), window, cx));
+    });
+    sam.settle();
+    let remove = sam.find("Remove window.jpg").unwrap();
+    assert!(remove.size.width >= px(44.) && remove.size.height >= px(44.));
+    assert!(!sam.cx.update(|_, cx| loft.read(cx).may_restart(cx)), "a draft");
+    sam.tap("Remove window.jpg");
+    sam.sees_no("Remove window.jpg");
+    sam.tap("composer");
+    sam.write("the notes");
+    sam.tap("Send");
+    sam.sees_no("chosen files");
+    assert_eq!(sam.find("messages").unwrap().size.height, before);
+    let messages = sam.client.snapshot().conversations[0].messages.clone();
+    let [.., text, file] = &messages[..] else { panic!("two messages") };
+    assert_eq!(text.content, Content::Text("the notes".into()));
+    let Content::File(file) = &file.content else { panic!("no file") };
+    assert_eq!(file.name, "Notes from the attic.pdf");
+
+    // Files alone are enough.
+    sam.cx.update(|window, cx| {
+        loft.update(cx, |loft, cx| loft.attach(testing::chosen(), window, cx));
+    });
+    sam.settle();
+    sam.tap("Send");
+    assert_eq!(sam.client.snapshot().conversations[0].messages.len(), messages.len() + 2);
+}
+
+#[gpui::test]
+fn too_large_a_file_stays_out(cx: &mut TestAppContext) {
+    let (mut sam, _) = with_files("talk", WIDE, cx);
+    let mut files = testing::chosen();
+    files[0].size = 100 * 1024 * 1024 + 1;
+    let loft = sam.loft.clone();
+    sam.cx.update(|window, cx| loft.update(cx, |loft, cx| loft.attach(files, window, cx)));
+    sam.settle();
+    sam.sees_no("Remove window.jpg");
+    sam.sees("Remove Notes from the attic.pdf");
+}
+
+/// Nothing below or above may move while a file comes.
+#[gpui::test]
+fn a_file_keeps_its_place_in_every_state(cx: &mut TestAppContext) {
+    use loft_client::FileState::*;
+    let (mut sam, _) = with_files("files", PHONE, cx);
+    let state = |sam: &Person, at: usize| match sam.message(0, at).0 {
+        Content::File(file) => file.state,
+        _ => panic!("no file"),
+    };
+    let up = sam.find("messages").unwrap().center();
+    while sam.find("file 1").is_none() {
+        sam.cx.simulate_event(gpui::ScrollEvent {
+            position: up,
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(200.))),
+            ..Default::default()
+        });
+        sam.settle();
+    }
+    for (at, stop) in [(1, false), (2, true)] {
+        let name = format!("file {at}");
+        let place = sam.find(&name).unwrap();
+        assert_eq!(state(&sam, at), Offered);
+        sam.tap(&name);
+        assert_eq!(state(&sam, at), Getting(0));
+        assert_eq!(sam.find(&name).unwrap(), place);
+        if stop {
+            sam.tap(&format!("stop {at}"));
+            assert_eq!(state(&sam, at), Offered);
+            sam.tap(&name);
+        }
+        sam.wait(600);
+        assert_eq!(state(&sam, at), Here);
+        assert_eq!(sam.find(&name).unwrap(), place);
+    }
+}
+
+#[gpui::test]
+fn a_photo_opens_on_the_whole_screen(cx: &mut TestAppContext) {
+    for size in [PHONE, WIDE] {
+        let (mut sam, system) = with_files("files", size, cx);
+        sam.sees_no("viewer");
+        sam.tap("file 11");
+        assert_eq!(sam.find("viewer").unwrap().size.width, px(size.0));
+        let photo = sam.find("photo").unwrap();
+        assert!(photo.size.width == px(size.0) && photo.bottom() <= px(size.1 - 40.));
+        let save = if size == PHONE { "Share or save" } else { "Save" };
+        system.slow.set(true);
+        sam.tap(save);
+        assert!(system.saved.borrow().is_empty());
+        sam.tap(save);
+        assert_eq!(system.saved.borrow()[..], ["me.png"]);
+        sam.tap("Close");
+        sam.sees_no("viewer");
+        sam.sees("messages");
+        // A document has no view of its own.
+        sam.tap("file 10");
+        sam.sees_no("viewer");
+        assert_eq!(system.saved.borrow()[1], "keys.pdf");
+        sam.tap("file 11");
+        sam.keys("escape");
+        sam.sees_no("viewer");
+    }
+}
+
+#[gpui::test]
+fn a_finger_held_on_a_file_offers_to_delete_it(cx: &mut TestAppContext) {
+    let (mut sam, _) = with_files("files", PHONE, cx);
+    let at = sam.find("file 11").unwrap().center();
+    for phase in [TouchPhase::Started, TouchPhase::Ended] {
+        sam.cx.simulate_event(LongPressEvent { phase, position: at, start_position: at });
+        sam.settle();
+    }
+    sam.tap("Delete");
+    sam.tap("Delete for everyone");
+    assert_eq!(sam.message(0, 11).0, Content::Deleted);
 }

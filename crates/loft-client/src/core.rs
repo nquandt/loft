@@ -6,9 +6,9 @@ mod adding;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
-use loft_chat::{Content as ChatContent, MAX_TEXT, Payload};
+use loft_chat::{MAX_TEXT, Payload};
 use loft_data::{
-    Body, Control, Create, DeviceId, ListedDevice, PersonId, RecordHash, RoomId, SecretKey,
+    Body, Control, Create, DeviceId, FileId, ListedDevice, PersonId, RecordHash, RoomId, SecretKey,
     SignedDeviceList,
 };
 use loft_log::Have;
@@ -24,6 +24,7 @@ use loft_seal::{RoomKey, SealSecret};
 
 use crate::api::*;
 use crate::calls::Calls;
+use crate::files::{FileSend, Files};
 use crate::room::{Own, Room};
 use crate::rows::{self, Adding, AskedRow, Attics, Hints, InvitedRow, Keys, Marks, Me};
 
@@ -35,14 +36,19 @@ pub struct Config {
     pub calls: bool,
 }
 
-/// What the caller must do: first store `puts` and `deletes` as one step, then send.
-/// Nothing may be sent before it is stored, or a restart could write a second history.
+/// What the caller must do: store `file_puts` in the file store, then `puts` and `deletes` as one
+/// step, then remove `file_deletes`, then send. Nothing may be sent before it is stored, or a restart
+/// could write a second history. A message with a file is written only when its chunks are stored.
 #[derive(Debug, Default)]
 pub struct Effects {
     pub puts: Vec<(Vec<u8>, Vec<u8>)>,
     pub deletes: Vec<Vec<u8>>,
     pub sends: Vec<(DeviceId, Wire)>,
     pub calls: Vec<CallEvent>,
+    pub file_puts: Vec<(Vec<u8>, Vec<u8>)>,
+    pub file_deletes: Vec<Vec<u8>>,
+    /// Chunks to read and to send, after everything else.
+    pub file_sends: Vec<FileSend>,
 }
 
 pub(crate) struct PeerState {
@@ -51,23 +57,28 @@ pub(crate) struct PeerState {
     /// What the other side has or was sent, for each room that it asked for.
     sent: HashMap<RoomId, Have>,
     /// The last `Have` of the other side.
-    has: HashMap<RoomId, Have>,
+    pub(crate) has: HashMap<RoomId, Have>,
     mail: HashMap<MailboxAddress, Vec<Vec<u8>>>,
     /// The addresses of other devices that this one was told.
     told: Hints,
     told_attics: Vec<ConnectionKey>,
-    route: Option<Route>,
     /// This device said who it is.
     introduced: bool,
+    pub(crate) route: Option<Route>,
+    /// Files that it was told about on this connection.
+    pub(crate) offered: BTreeSet<FileId>,
+    /// Files that it said it has.
+    pub(crate) has_files: BTreeSet<FileId>,
 }
 
 pub struct Core {
     pub(crate) config: Config,
     pub(crate) calls: Calls,
+    pub(crate) files: Files,
     keys: Keys,
     device: SecretKey,
     seal: SealSecret,
-    me: Option<Me>,
+    pub(crate) me: Option<Me>,
     adds: adding::Adds,
     adding: Option<Adding>,
     adding_since: Option<u64>,
@@ -95,11 +106,11 @@ pub struct Core {
     old_copy: bool,
     own_attics: Vec<ConnectionKey>,
     pub(crate) peers: HashMap<DeviceId, PeerState>,
-    problem: Option<String>,
-    now: u64,
+    pub(crate) problem: Option<String>,
+    pub(crate) now: u64,
     last_poll: u64,
     pub(crate) out: Effects,
-    dirty: BTreeSet<RoomId>,
+    pub(crate) dirty: BTreeSet<RoomId>,
     shown: HashMap<RoomId, Arc<Conversation>>,
 }
 
@@ -118,7 +129,7 @@ const NOT_SET_UP: &str =
 const NO_DEVICE_LINK: &str =
     "Please paste the link of your attic. The words alone do not say where your messages are.";
 
-fn random<const N: usize>() -> [u8; N] {
+pub(crate) fn random<const N: usize>() -> [u8; N] {
     let mut out = [0; N];
     // Without randomness no key is safe, so stopping is the only right answer.
     #[expect(clippy::expect_used)]
@@ -169,6 +180,7 @@ impl Core {
             shown: HashMap::new(),
             config,
             calls: Calls::default(),
+            files: Files::default(),
         };
         if core.adding.is_some() {
             core.adding_since = Some(now_ms);
@@ -178,6 +190,10 @@ impl Core {
         }
         core.load_rooms(&mut map);
         core.load_invites(&map);
+        let files = map.range(rows::FILE.to_vec()..).take_while(|(k, _)| k.starts_with(rows::FILE));
+        core.load_file_rows(files.filter_map(|(key, value)| {
+            Some((FileId(key[rows::FILE.len()..].try_into().ok()?), rows::decode(value)?))
+        }));
         core.upkeep();
         core
     }
@@ -327,6 +343,16 @@ impl Core {
                     self.say(id, &Payload::Delete(message));
                 }
             }
+            Command::SendFiles { conversation, files } => {
+                self.send_files(RoomId(conversation.0), &files);
+            }
+            Command::CancelSending(id) => self.cancel_sending(id),
+            Command::GetFile { conversation, message } => {
+                self.get_file(RoomId(conversation.0), RecordHash(message.0));
+            }
+            Command::StopFile { conversation, message } => {
+                self.stop_file(RoomId(conversation.0), RecordHash(message.0));
+            }
             Command::MarkRead(ConversationId(id)) => self.mark_read(RoomId(id)),
             Command::EnablePush { endpoint, p256dh, auth, vapid_private } => {
                 let push = PushSubscription { endpoint, p256dh, auth, vapid_private };
@@ -338,8 +364,9 @@ impl Core {
             }
             Command::Ring { conversation, call } => self.ring(RoomId(conversation.0), call),
             Command::CallSignal { call, signal } => self.call_signal(call, signal),
-            // `run` does these: the keys of the network change, and voice is in a hurry.
-            Command::StartOver | Command::Voice(_) => {}
+            // `run` does these: the keys of the network change, voice is in a hurry, and the bytes of
+            // files are in a store.
+            Command::StartOver | Command::Voice(_) | Command::ReadFile { .. } => {}
             Command::DismissProblem => self.problem = None,
             Command::Wake => self.poll(),
         }
@@ -638,7 +665,7 @@ impl Core {
 
     // Writing
 
-    fn say(&mut self, id: RoomId, payload: &Payload) {
+    pub(crate) fn say(&mut self, id: RoomId, payload: &Payload) {
         let Some(plain) = payload.to_bytes() else { return };
         self.write_sealed(id, &plain);
     }
@@ -699,7 +726,7 @@ impl Core {
     }
 
     /// Learns from the own room, and writes what other devices still need.
-    fn upkeep(&mut self) {
+    pub(crate) fn upkeep(&mut self) {
         self.apply_own();
         self.learn_own_list();
         self.introduce_to_new_friends();
@@ -727,6 +754,7 @@ impl Core {
         {
             self.open_link(&link);
         }
+        self.sync_files();
     }
 
     /// Remembers where the devices of this person and of friends are, and tells these people about
@@ -872,6 +900,8 @@ impl Core {
             told_attics: Vec::new(),
             route: None,
             introduced: false,
+            offered: BTreeSet::new(),
+            has_files: BTreeSet::new(),
         };
         self.peers.insert(peer.device, state);
         self.greet(peer.device);
@@ -880,6 +910,7 @@ impl Core {
     }
 
     pub fn disconnected(&mut self, device: DeviceId) {
+        self.files_disconnected(device);
         if let Some(person) = self.peers.remove(&device).and_then(|p| p.person) {
             self.dirty.extend(self.rooms.values().filter(|r| r.with == Some(person)).map(Room::id));
         }
@@ -987,7 +1018,7 @@ impl Core {
     }
 
     /// May this peer know about this room?
-    fn shares(&self, device: DeviceId, room: &Room) -> bool {
+    pub(crate) fn shares(&self, device: DeviceId, room: &Room) -> bool {
         let Some(me) = self.me.as_ref().map(|me| me.person) else { return false };
         self.is_attic(device)
             || match self.peers.get(&device).and_then(|p| p.person) {
@@ -1122,8 +1153,17 @@ impl Core {
             Wire::MailboxRead { address, from: start } => self.show_mailbox(from, address, start),
             Wire::AddDevice(step) => self.add_message(from, &step),
             Wire::Call { call, signal } => return self.called(from, call, signal),
+            message @ (Wire::FileOffer { .. }
+            | Wire::FileHave { .. }
+            | Wire::FileWant { .. }
+            | Wire::FileChunk { .. }
+            | Wire::FileMissing { .. }) => {
+                // A large file has many of these, and none changes anything but files.
+                self.file_message(from, message);
+                return self.sync_files();
+            }
             // Only an attic answers these.
-            Wire::Claim { .. } | Wire::PushSubscription(_) => {}
+            Wire::Claim { .. } | Wire::PushSubscription(_) | Wire::FileForget { .. } => {}
         }
         self.upkeep();
     }
@@ -1167,6 +1207,7 @@ impl Core {
         if before.as_ref().is_none_or(|before| *before != have && mine.lacks(&have)) {
             self.send(from, Wire::Have { rooms: vec![(id, mine)] });
         }
+        self.offer_files(from, id);
     }
 
     fn mark(&mut self, id: RoomId, change: impl FnOnce(&mut Marks) -> bool) {
@@ -1571,12 +1612,7 @@ impl Core {
                         author: if mine { self.name.clone() } else { name.clone() },
                         mine,
                         at_ms: m.at_ms,
-                        content: match &m.content {
-                            ChatContent::Text(text) => Content::Text(text.clone()),
-                            ChatContent::Deleted => Content::Deleted,
-                            ChatContent::Locked => Content::Locked,
-                            ChatContent::Unknown => Content::Unknown,
-                        },
+                        content: self.show_content(id, m),
                         delivery: mine.then(|| {
                             if in_(&room.marks.delivered) {
                                 Delivery::Delivered
@@ -1605,6 +1641,7 @@ impl Core {
                 here,
                 route,
                 messages: Arc::new(messages),
+                sending: self.sending(id),
             };
             self.shown.insert(id, Arc::new(shown));
         }

@@ -42,7 +42,9 @@ async fn put(store: &Store, rows: &[(&[u8], &[u8])]) {
 }
 
 async fn keys(store: &Store, prefix: &[u8]) -> Vec<Vec<u8>> {
-    store.load(prefix).await.unwrap().into_iter().map(|(key, _)| key).collect()
+    let keys: Vec<_> = store.load(prefix).await.unwrap().into_iter().map(|(key, _)| key).collect();
+    assert_eq!(store.keys(prefix).await.unwrap(), keys);
+    keys
 }
 
 pub async fn starts_empty(device: impl Device) {

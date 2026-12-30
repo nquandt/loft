@@ -43,22 +43,27 @@ impl Theme {
                 mark: rgba(0xD9541E38).into(),
                 live: c(0x1F7A45),
             },
-            _ => Self {
-                bg: c(0x0C0D0F),
-                pan: c(0x131417),
-                up: c(0x1B1D21),
-                ink: c(0xECEDF0),
-                mid: c(0xA8ABB4),
-                low: c(0x8B8F99),
-                line: c(0x24262B),
-                sel: c(0x202228),
-                accent: c(0xFF9A6C),
-                tint: c(0x2B1E1A),
-                btn: c(0xECEDF0),
-                btn_text: c(0x0C0D0F),
-                mark: rgba(0xFF9A6C4D).into(),
-                live: c(0x4CC38A),
-            },
+            _ => Self::dark(),
+        }
+    }
+
+    pub fn dark() -> Self {
+        let c = |v: u32| -> Hsla { rgb(v).into() };
+        Self {
+            bg: c(0x0C0D0F),
+            pan: c(0x131417),
+            up: c(0x1B1D21),
+            ink: c(0xECEDF0),
+            mid: c(0xA8ABB4),
+            low: c(0x8B8F99),
+            line: c(0x24262B),
+            sel: c(0x202228),
+            accent: c(0xFF9A6C),
+            tint: c(0x2B1E1A),
+            btn: c(0xECEDF0),
+            btn_text: c(0x0C0D0F),
+            mark: rgba(0xFF9A6C4D).into(),
+            live: c(0x4CC38A),
         }
     }
 }

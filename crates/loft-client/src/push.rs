@@ -1,5 +1,6 @@
 use loft_chat::Payload;
 use loft_data::{Body, SignedEntry};
+use loft_files::safe_name;
 use loft_seal::Sealed;
 
 use crate::rows::{self, PushRoom};
@@ -31,6 +32,8 @@ pub async fn read_push<F: Future<Output = Option<Vec<u8>>>>(
         let (_, key) = room.keys.iter().find(|(id, _)| *id == sealed.key)?;
         match Payload::from_bytes(&key.open(header.room, header.device, &sealed)?)? {
             Payload::Text(text) => Some(text),
+            Payload::File(file) if file.kind.starts_with("image/") => Some("Photo".into()),
+            Payload::File(file) => Some(format!("File: {}", safe_name(&file.name))),
             _ => None,
         }
     });

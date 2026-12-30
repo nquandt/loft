@@ -5,7 +5,7 @@ use gpui_platform_web::{CanvasFontFallback, WebBackendPreference, WebPlatform, i
 use loft_client::{Command, Handle, Stage};
 use loft_ui::{Assets, Host, Notifications, set_notifications};
 
-use crate::{calls, client, host};
+use crate::{calls, client, files, host};
 
 thread_local! {
     /// The browser owns the event loop, so the app must live as long as the page.
@@ -55,6 +55,7 @@ pub fn start() {
                         host::call("share", link);
                     }) as Rc<_>
                 }),
+                files: Some(Rc::new(files::Browser)),
                 ..Host::default()
             };
             loft_ui::open(
@@ -108,6 +109,7 @@ pub fn start() {
                             log::error!("could not use the code: {error:#}");
                         }
                     });
+                    let chooser = loft.clone();
                     let app = cx.to_async();
                     host::listen("openLink", move |link| {
                         let result = app.clone().update(|cx| {
@@ -117,6 +119,18 @@ pub fn start() {
                         });
                         if let Err(error) = result {
                             log::error!("could not open the link: {error:#}");
+                        }
+                    });
+                    let app = cx.to_async();
+                    host::listen_value("fileChosen", move |file| {
+                        let Some(file) = files::chosen(&file) else { return };
+                        let result = app.clone().update(|cx| {
+                            open.update(cx, |_, window, cx| {
+                                chooser.update(cx, |loft, cx| loft.attach(vec![file], window, cx));
+                            })
+                        });
+                        if let Err(error) = result {
+                            log::error!("could not attach the file: {error:#}");
                         }
                     });
                     calls::connect(&handle, cx);

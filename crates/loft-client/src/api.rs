@@ -74,6 +74,8 @@ pub struct Conversation {
     pub route: Option<Route>,
     /// Oldest first.
     pub messages: Arc<Vec<Message>>,
+    /// Files that are being prepared. Each becomes a message when it is ready.
+    pub sending: Vec<Sending>,
 }
 
 /// The way of the packets. Both ways are encrypted.
@@ -104,11 +106,112 @@ pub struct Message {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Content {
     Text(String),
+    File(Arc<File>),
     Deleted,
     /// Still sealed, because its key has not arrived.
     Locked,
     /// Written by a newer version of loft.
     Unknown,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct File {
+    /// Safe to show and to save under.
+    pub name: String,
+    /// The media type that the sender claims. Only good for a label.
+    pub kind: String,
+    pub size: u64,
+    pub picture: Option<Picture>,
+    pub state: FileState,
+    /// Only for files that I sent and that the other person does not have.
+    pub out: Option<FileOut>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Picture {
+    pub width: u32,
+    pub height: u32,
+    /// A small JPEG from the sender. It can be empty or broken.
+    pub preview: Arc<[u8]>,
+}
+
+/// Where the bytes of a file are, seen from this device.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FileState {
+    Here,
+    /// It comes when the person asks for it.
+    Offered,
+    /// On its way, in percent.
+    Getting(u8),
+    /// Until a device that has it is connected.
+    Waiting,
+    /// It is too large for a relay, so it waits for a direct connection.
+    NeedsDirect,
+    /// This device is full. Asking again is the way on.
+    NoSpace,
+    /// The device that sent it does not have it any more.
+    Gone,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FileOut {
+    /// The other person is fetching it, in percent.
+    Going(u8),
+    WhenBothHere,
+    NeedsDirect,
+}
+
+/// A file that is being read and sealed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Sending {
+    pub id: SendingId,
+    pub name: String,
+    pub percent: u8,
+}
+
+/// The interface picks it, a new one for each file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct SendingId(pub u64);
+
+/// A file that the person chose.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NewFile {
+    pub id: SendingId,
+    pub name: String,
+    pub kind: String,
+    pub size: u64,
+    pub picture: Option<Picture>,
+    /// Its bytes in order. It ends too early if they cannot be read.
+    pub bytes: Bytes,
+}
+
+/// The receiving end of a stream of bytes. Whoever takes it first gets it. A full channel makes
+/// the sender wait, so a large file is never in memory as a whole.
+#[derive(Clone)]
+pub struct Bytes(Arc<Mutex<Option<mpsc::Receiver<Vec<u8>>>>>);
+
+impl Bytes {
+    /// The sender puts in parts of a size that it likes.
+    pub fn channel() -> (mpsc::Sender<Vec<u8>>, Self) {
+        let (send, receive) = mpsc::channel(2);
+        (send, Self(Arc::new(Mutex::new(Some(receive)))))
+    }
+
+    pub fn take(&self) -> Option<mpsc::Receiver<Vec<u8>>> {
+        self.0.lock().ok()?.take()
+    }
+}
+
+impl PartialEq for Bytes {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl std::fmt::Debug for Bytes {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Bytes")
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -157,7 +260,7 @@ pub enum Attic {
     Away,
 }
 
-#[derive(Clone, PartialEq)]
+#[derive(Clone)]
 pub enum Command {
     CreatePerson {
         name: String,
@@ -198,6 +301,29 @@ pub enum Command {
     Send {
         conversation: ConversationId,
         text: String,
+    },
+    /// Each file becomes a message of its own.
+    SendFiles {
+        conversation: ConversationId,
+        files: Vec<NewFile>,
+    },
+    /// Only before its message is written.
+    CancelSending(SendingId),
+    /// Fetches the file of a message, now or when someone who has it is there.
+    GetFile {
+        conversation: ConversationId,
+        message: MessageId,
+    },
+    /// Stops fetching it, and removes the part that is here.
+    StopFile {
+        conversation: ConversationId,
+        message: MessageId,
+    },
+    /// `Handle::read_file` makes it.
+    ReadFile {
+        conversation: ConversationId,
+        message: MessageId,
+        to: mpsc::Sender<Vec<u8>>,
     },
     /// Deletes my message for everyone.
     Delete {
@@ -280,6 +406,17 @@ impl Handle {
     /// Does nothing if the client has stopped.
     pub fn send(&self, command: Command) {
         let _ = self.commands.send(command);
+    }
+
+    /// The bytes of a file that is `Here`. Fewer than its size mean that they could not be read.
+    pub fn read_file(
+        &self,
+        conversation: ConversationId,
+        message: MessageId,
+    ) -> mpsc::Receiver<Vec<u8>> {
+        let (to, bytes) = mpsc::channel(2);
+        self.send(Command::ReadFile { conversation, message, to });
+        bytes
     }
 
     /// Only the first caller gets them.

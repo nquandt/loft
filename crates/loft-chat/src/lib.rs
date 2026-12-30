@@ -1,8 +1,9 @@
 //! A conversation: what people wrote, put together from opened entries. No I/O.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
 
-use loft_data::{PersonId, Position, RecordHash};
+use loft_data::{FileInfo, PersonId, Position, RecordHash};
 use loft_rules::history_order;
 use serde::{Deserialize, Serialize};
 
@@ -14,6 +15,8 @@ pub enum Payload {
     Delete(RecordHash),
     /// The name that a person shows in this conversation.
     Name(String),
+    /// One file. A text that goes with it is a message of its own.
+    File(FileInfo),
 }
 
 pub const MAX_TEXT: usize = 32 * 1024;
@@ -40,11 +43,19 @@ pub struct Message {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Content {
     Text(String),
+    File(Arc<FileInfo>),
     Deleted,
     /// Its key has not arrived.
     Locked,
     /// Written by a newer version of loft.
     Unknown,
+}
+
+/// A file that a message brought or that went with it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FileChange {
+    Added { message: RecordHash, author: PersonId, at_ms: u64, file: Arc<FileInfo> },
+    Removed { message: RecordHash, file: Arc<FileInfo> },
 }
 
 /// What the caller could make of a sealed entry.
@@ -63,6 +74,7 @@ pub struct Conversation {
     /// Who asked to delete what. A request can arrive before the message.
     deletions: HashSet<(PersonId, RecordHash)>,
     names: BTreeMap<PersonId, (Position, String)>,
+    changes: Vec<FileChange>,
 }
 
 impl Conversation {
@@ -76,6 +88,13 @@ impl Conversation {
                     Content::Text(text)
                 }
             }
+            Opened::Payload(Payload::File(file)) => {
+                if file.is_sound() {
+                    Content::File(Arc::new(file))
+                } else {
+                    Content::Unknown
+                }
+            }
             Opened::Payload(Payload::Delete(target)) => {
                 self.remove(position.hash);
                 self.deletions.insert((author, target));
@@ -86,7 +105,10 @@ impl Conversation {
                 if let Some(message) = message
                     && message.author == author
                 {
-                    message.content = Content::Deleted;
+                    let old = std::mem::replace(&mut message.content, Content::Deleted);
+                    if let Content::File(file) = old {
+                        self.changes.push(FileChange::Removed { message: target, file });
+                    }
                 }
                 return;
             }
@@ -105,10 +127,18 @@ impl Conversation {
             Opened::Unknown => Content::Unknown,
         };
         let content = if self.deletions.contains(&(author, position.hash)) {
+            // Also a file that never showed may have left bytes behind.
+            if let Content::File(file) = content {
+                self.changes.push(FileChange::Removed { message: position.hash, file });
+            }
             Content::Deleted
         } else {
             content
         };
+        if let Content::File(file) = &content {
+            let (message, file) = (position.hash, file.clone());
+            self.changes.push(FileChange::Added { message, author, at_ms, file });
+        }
         self.clocks.insert(position.hash, position.clock);
         self.messages
             .insert((position.clock, position.hash), Message { position, author, at_ms, content });
@@ -123,6 +153,15 @@ impl Conversation {
     /// Oldest first, in the same order on every device.
     pub fn messages(&self) -> impl DoubleEndedIterator<Item = &Message> {
         self.messages.values()
+    }
+
+    /// The files that came since the last call, and then those that went. Someone can send the
+    /// file of another message again and delete that: whoever reads this in order knows the first
+    /// message by then, and keeps its file.
+    pub fn take_file_changes(&mut self) -> Vec<FileChange> {
+        let mut changes = std::mem::take(&mut self.changes);
+        changes.sort_by_key(|change| matches!(change, FileChange::Removed { .. }));
+        changes
     }
 
     pub fn name(&self, person: PersonId) -> Option<&str> {
@@ -194,6 +233,52 @@ mod tests {
                 !c.can_delete(SAM, RecordHash([1; 32])) && c.can_delete(KIM, RecordHash([1; 32]))
             );
         }
+    }
+
+    #[test]
+    fn a_deleted_file_is_reported_in_any_order() {
+        let info = FileInfo {
+            name: "a.txt".into(),
+            kind: String::new(),
+            size: 1,
+            key: [3; 32],
+            chunks: vec![[0; 32]].into(),
+            picture: None,
+        };
+        let file = Arc::new(info.clone());
+        let added = Opened::Payload(Payload::File(info.clone()));
+        let removed = FileChange::Removed { message: RecordHash([1; 32]), file: file.clone() };
+        let mut c = Conversation::default();
+        c.add(at(0, 1), KIM, 7, added.clone());
+        c.add(at(1, 2), SAM, 0, delete(1));
+        assert_eq!(shown(&c), [Content::File(file.clone())], "only Kim may delete it");
+        c.add(at(1, 3), KIM, 0, delete(1));
+        let message = RecordHash([1; 32]);
+        let first = FileChange::Added { message, author: KIM, at_ms: 7, file };
+        assert_eq!(c.take_file_changes(), [first, removed.clone()]);
+        assert_eq!(shown(&c), [Content::Deleted]);
+
+        let mut c = Conversation::default();
+        c.add(at(1, 3), KIM, 0, delete(1));
+        c.add(at(0, 1), KIM, 7, added);
+        assert_eq!((shown(&c), c.take_file_changes()), (vec![Content::Deleted], vec![removed]));
+
+        // Kim deletes a copy of Sam's file before Sam's message is here.
+        let mut other = Conversation::default();
+        other.add(at(2, 3), KIM, 0, delete(1));
+        other.add(at(1, 1), KIM, 7, Opened::Payload(Payload::File(info.clone())));
+        other.add(at(0, 9), SAM, 7, Opened::Payload(Payload::File(info.clone())));
+        let order: Vec<_> = other
+            .take_file_changes()
+            .iter()
+            .map(|c| matches!(c, FileChange::Added { .. }))
+            .collect();
+        assert_eq!(order, [true, false]);
+
+        let bad = FileInfo { size: u64::MAX, ..info };
+        c.add(at(2, 5), KIM, 7, Opened::Payload(Payload::File(bad)));
+        assert_eq!(shown(&c), [Content::Deleted, Content::Unknown]);
+        assert_eq!(c.take_file_changes(), []);
     }
 
     #[test]

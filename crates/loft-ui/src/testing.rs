@@ -1,16 +1,22 @@
 //! A client that only pretends: for tests, screenshots and the demo. It answers every command, and
 //! its friends answer too, so that each screen can be reached by hand. `SCENES` jump straight there.
 
-use std::{cell::RefCell, rc::Rc, sync::Arc, time::Duration};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    sync::Arc,
+    time::Duration,
+};
 
-use gpui::{App, Context, Window};
+use gpui::{App, Context, ImageFrame, RenderImage, Task, Window};
 use loft_client::{
-    AddState, Attic, Command, Content, Conversation, ConversationId, Delivery, Device, Handle,
-    Invite, InviteId, InviteState, Message, MessageId, Route, Snapshot, Stage, channel,
+    AddState, Attic, Bytes, Command, Content, Conversation, ConversationId, Delivery, Device, File,
+    FileOut, FileState, Handle, Invite, InviteId, InviteState, Message, MessageId, Picture, Route,
+    Sending, SendingId, Snapshot, Stage, channel,
 };
 
 use crate::{
-    Call, CallPhase,
+    Call, CallPhase, Chosen, Files, Held, Saved,
     app::{Contact, Loft, Place},
     views::start::Way,
 };
@@ -29,6 +35,7 @@ pub const SCENES: &[&str] = &[
     "home",
     "talk",
     "states",
+    "files",
     "ringing",
     "calling",
     "new",
@@ -98,7 +105,7 @@ pub fn visit(loft: &mut Loft, scene: &str, window: &mut Window, cx: &mut Context
         "add-this" | "add-same" | "add-other" => return loft.start.jump(Way::Code, false),
         "add-words" => return loft.start.jump(Way::Words, false),
         "check" => return loft.start.jump(Way::New, true),
-        "talk" | "states" => first_conversation.map(Place::Conversation),
+        "talk" | "states" | "files" => first_conversation.map(Place::Conversation),
         "ringing" | "calling" => {
             let calls = scene == "ringing";
             crate::set_call(
@@ -181,6 +188,7 @@ impl Fake {
         }
         match scene {
             "states" => fake.states(),
+            "files" => fake.files(),
             "offline" => {
                 fake.snapshot.online = false;
                 fake.change(0, |c| c.here = false);
@@ -301,6 +309,56 @@ impl Fake {
         self.change(0, |c| c.messages = Arc::new(messages));
     }
 
+    /// Every state that a file can be in.
+    fn files(&mut self) {
+        use FileState::*;
+        let photo = |width, height| Some(Picture { width, height, preview: PNG.to_vec().into() });
+        let mut messages = Vec::new();
+        let list = [
+            (false, "bridge.jpg", "image/jpeg", 2_400_000, photo(4000, 3000), Here, None),
+            (false, "Tickets.pdf", "application/pdf", 184_000, None, Offered, None),
+            (false, "tower.jpg", "image/jpeg", 6_100_000, photo(3000, 4000), Offered, None),
+            (false, "map.zip", "application/zip", 3_400_000, None, Getting(42), None),
+            (false, "roof.jpg", "image/jpeg", 1_100_000, photo(4000, 1800), Getting(70), None),
+            (false, "band.wav", "audio/wav", 48_000_000, None, NeedsDirect, None),
+            (false, "old.txt", "text/plain", 900, None, Gone, None),
+            (false, "list.csv", "text/csv", 52_000, None, NoSpace, None),
+            (true, "Answers for the long evening.docx", "", 74_000, None, Here, None),
+            (
+                true,
+                "climb.mov",
+                "video/quicktime",
+                31_000_000,
+                photo(1920, 1080),
+                Here,
+                Some(FileOut::NeedsDirect),
+            ),
+            (true, "keys.pdf", "application/pdf", 210_000, None, Here, Some(FileOut::WhenBothHere)),
+            (true, "me.png", "image/png", 700_000, photo(900, 900), Here, Some(FileOut::Going(64))),
+        ];
+        for (at, (mine, name, kind, size, picture, state, out)) in list.into_iter().enumerate() {
+            let (name, kind) = (name.into(), kind.into());
+            let file = File { name, kind, size, picture, state, out };
+            let author = if mine { "Sam" } else { "Kim" };
+            let content = Content::File(Arc::new(file));
+            let delivery = mine.then_some(Delivery::Delivered);
+            messages.push(self.message(author, mine, 60 - at as u64, content, delivery));
+        }
+        self.change(0, |c| {
+            c.messages = Arc::new(messages);
+            c.sending =
+                vec![Sending { id: SendingId(1), name: "long film.mp4".into(), percent: 35 }];
+        });
+    }
+
+    fn set_file(&mut self, id: ConversationId, message: MessageId, state: FileState) {
+        self.change_message(id, message, |m| {
+            if let Content::File(file) = &mut m.content {
+                Arc::make_mut(file).state = state;
+            }
+        });
+    }
+
     fn message(
         &mut self,
         author: &str,
@@ -341,6 +399,7 @@ impl Fake {
             here,
             route: here.then_some(Route::Direct),
             messages: Arc::new(messages),
+            sending: Vec::new(),
         }));
     }
 
@@ -495,6 +554,47 @@ impl Fake {
             Command::Delete { conversation, message } => {
                 self.change_message(conversation, message, |m| m.content = Content::Deleted);
             }
+            Command::SendFiles { conversation, files } => {
+                let me = self.snapshot.my_name.clone();
+                for new in files {
+                    let file = File {
+                        name: new.name,
+                        kind: new.kind,
+                        size: new.size,
+                        picture: new.picture,
+                        state: FileState::Here,
+                        out: Some(FileOut::Going(30)),
+                    };
+                    let content = Content::File(Arc::new(file));
+                    let message = self.message(&me, true, 0, content, Some(Delivery::Waiting));
+                    self.add(conversation, message);
+                }
+            }
+            Command::CancelSending(id) => {
+                for at in 0..self.snapshot.conversations.len() {
+                    self.change(at, |c| c.sending.retain(|sending| sending.id != id));
+                }
+            }
+            Command::GetFile { conversation, message } => {
+                self.set_file(conversation, message, FileState::Getting(0));
+                return vec![(
+                    500,
+                    Box::new(move |f| f.set_file(conversation, message, FileState::Here)),
+                )];
+            }
+            Command::StopFile { conversation, message } => {
+                self.set_file(conversation, message, FileState::Offered);
+            }
+            Command::ReadFile { conversation, message, to } => {
+                let found = self.snapshot.conversations.iter().find(|c| c.id == conversation);
+                let found = found.and_then(|c| c.messages.iter().find(|m| m.id == message));
+                if let Some(Content::File(file)) = found.map(|m| &m.content) {
+                    // Only its size matters here.
+                    let mut bytes = PNG.to_vec();
+                    bytes.resize(usize::try_from(file.size).unwrap_or(0), 0);
+                    to.try_send(bytes).ok();
+                }
+            }
             Command::MarkRead(id) => self.change_id(id, |c| c.unread = 0),
             Command::DismissProblem => self.snapshot.problem = None,
             Command::EnablePush { .. }
@@ -542,6 +642,81 @@ impl Fake {
             ));
         }
         later
+    }
+}
+
+/// The start of a picture. `System` draws something for it.
+const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x28\0\0\0\x1e";
+
+/// Two files that a person could have chosen.
+pub fn chosen() -> Vec<Chosen> {
+    let file = |name: &str, kind: &str, size, picture| Chosen {
+        name: name.into(),
+        kind: kind.into(),
+        size,
+        picture,
+        open: Box::new(|_| Bytes::channel().1),
+    };
+    let picture = Picture { width: 1200, height: 900, preview: PNG.to_vec().into() };
+    vec![
+        file("window.jpg", "image/jpeg", 1_900_000, Some(picture)),
+        file("Notes from the attic.pdf", "application/pdf", 96_000, None),
+    ]
+}
+
+/// A system that has pictures of its own, and counts what is saved.
+#[derive(Default)]
+pub struct System {
+    pub picked: Cell<usize>,
+    pub saved: Rc<RefCell<Vec<String>>>,
+    /// Saving works only at the second tap.
+    pub slow: Rc<Cell<bool>>,
+}
+
+struct Holds {
+    name: String,
+    saved: Rc<RefCell<Vec<String>>>,
+    slow: Rc<Cell<bool>>,
+}
+
+impl Files for System {
+    fn pick(&self, _: &mut App) {
+        self.picked.set(self.picked.get() + 1);
+    }
+
+    fn hold(&self, name: &str, _: &str) -> Rc<dyn Held> {
+        let (saved, slow) = (self.saved.clone(), self.slow.clone());
+        Rc::new(Holds { name: name.into(), saved, slow })
+    }
+}
+
+impl Held for Holds {
+    fn add(&self, _: Vec<u8>) {}
+
+    /// A sky above a hill.
+    fn picture(&self, _: u32, _: &mut App) -> Task<Option<Arc<RenderImage>>> {
+        let mut pixels = Vec::new();
+        for y in 0..240u32 {
+            for x in 0..320u32 {
+                let hill = 170 - (x.abs_diff(200) * x.abs_diff(200)) / 260;
+                let shade = u8::try_from(y / 2).unwrap_or(0);
+                pixels.extend(if y > hill.min(170) {
+                    [70, 90 - shade / 3, 40, 255]
+                } else {
+                    [200, 150 + shade / 2, 90 + shade, 255]
+                });
+            }
+        }
+        let frame = ImageFrame::from_bgra(320, 240, pixels, Duration::ZERO).ok();
+        Task::ready(frame.map(|frame| Arc::new(RenderImage::from_frames([frame]))))
+    }
+
+    fn save(&self, _: &mut App) -> Task<Saved> {
+        if self.slow.replace(false) {
+            return Task::ready(Saved::TapAgain);
+        }
+        self.saved.borrow_mut().push(self.name.clone());
+        Task::ready(Saved::Done)
     }
 }
 

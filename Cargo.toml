@@ -16,7 +16,7 @@ chacha20poly1305 = { version = "0.10", default-features = false, features = ["al
 data-encoding = "2"
 ed25519-dalek = { version = "2", features = ["zeroize"] }
 postcard = { version = "1", default-features = false, features = ["alloc"] }
-serde = { version = "1", features = ["derive"] }
+serde = { version = "1", features = ["derive", "rc"] }
 # Official GPUI, main on 2026-12-29. v0.3.0 lacks fixes for phones, emoji and right-to-left text.
 gpui = { git = "https://github.com/zed-industries/gpui", rev = "8033604e6b36262fd4548998ff5d0091d824ff37", default-features = false }
 gpui_platform = { git = "https://github.com/zed-industries/gpui", rev = "8033604e6b36262fd4548998ff5d0091d824ff37", default-features = false }
@@ -29,6 +29,7 @@ loft-attic = { path = "crates/loft-attic" }
 loft-chat = { path = "crates/loft-chat" }
 loft-client = { path = "crates/loft-client" }
 loft-data = { path = "crates/loft-data" }
+loft-files = { path = "crates/loft-files" }
 loft-log = { path = "crates/loft-log" }
 loft-net = { path = "crates/loft-net" }
 n0-future = "0.3"

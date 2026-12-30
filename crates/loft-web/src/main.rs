@@ -8,6 +8,8 @@ mod calls;
 #[cfg(target_family = "wasm")]
 mod client;
 #[cfg(target_family = "wasm")]
+mod files;
+#[cfg(target_family = "wasm")]
 mod host;
 
 #[cfg(target_family = "wasm")]

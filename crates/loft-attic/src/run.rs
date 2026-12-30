@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
-use loft_net::{Hub, Incoming, Limits, Relays};
+use loft_files::chunk_key;
+use loft_net::{Hub, Incoming, Limits, Message, Relays};
 use loft_push::{Outcome, Sender, Subscription, Urgency};
 use loft_store::{Batch, Store};
 use n0_future::time::{self, Duration, SystemTime};
@@ -8,11 +9,13 @@ use tokio::sync::mpsc;
 
 use crate::{Attic, Effects, Push};
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Options {
     /// The web address in links and in pushes, without a slash at the end.
     pub site: String,
     pub relays: Relays,
+    /// Where to keep small files, and how many bytes of them at most.
+    pub files: Option<(Arc<Store>, u64)>,
 }
 
 const PUSH_LIFE: Duration = Duration::from_secs(7 * 24 * 60 * 60);
@@ -28,8 +31,14 @@ pub async fn run(
     options: Options,
     ready: impl FnOnce(&Attic),
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let mut attic = Attic::load(store.load(b"").await?);
-    settle(&store, &mut attic, None, None).await?;
+    let rows = store.load(b"").await?;
+    let mut attic = Attic::load(rows.clone());
+    let files = options.files.as_ref().map(|(files, _)| files.clone());
+    if let Some((files, limit)) = &options.files {
+        attic.load_files(&rows, files.keys(b"").await?, *limit);
+    }
+    drop(rows);
+    settle(&store, files.as_deref(), &mut attic, None, None).await?;
     let mut hub = Hub::start(loft_net::Config {
         connection_key: attic.connection_secret(),
         device_key: attic.device_key(),
@@ -53,7 +62,7 @@ pub async fn run(
             Some(device) = ended.recv() => attic.push_gone(device),
             _ = clock.tick() => attic.tick(now_ms()),
         }
-        settle(&store, &mut attic, Some(&hub), Some(&pusher)).await?;
+        settle(&store, files.as_deref(), &mut attic, Some(&hub), Some(&pusher)).await?;
     }
 }
 
@@ -61,11 +70,29 @@ type Pusher = (Arc<Sender>, mpsc::UnboundedSender<loft_data::DeviceId>);
 
 async fn settle(
     store: &Store,
+    files: Option<&Store>,
     attic: &mut Attic,
     hub: Option<&Hub>,
     pusher: Option<&Pusher>,
 ) -> Result<(), loft_store::Error> {
-    let Effects { puts, deletes, sends, pushes, drops } = attic.take_effects();
+    let mut effects = attic.take_effects();
+    if let Some(files) = files.filter(|_| !effects.file_puts.is_empty()) {
+        let mut batch = Batch::new();
+        let mut keys = Vec::new();
+        for (key, value) in std::mem::take(&mut effects.file_puts) {
+            keys.push(key.clone());
+            batch.put(key, value);
+        }
+        if let Err(error) = files.commit(batch).await {
+            eprintln!("a file was not kept: {error}");
+            attic.files_not_stored(&keys);
+            effects.sends.retain(|(_, message)| !matches!(message, Message::FileHave { .. }));
+            let more = attic.take_effects();
+            effects.deletes.extend(more.deletes);
+            effects.file_deletes.extend(more.file_deletes);
+        }
+    }
+    let Effects { puts, deletes, sends, pushes, drops, file_deletes, file_sends, .. } = effects;
     let mut batch = Batch::new();
     for (key, value) in puts {
         batch.put(key, value);
@@ -78,9 +105,26 @@ async fn settle(
         for (to, message) in sends {
             hub.send(to, message);
         }
+        for send in file_sends {
+            let (to, file, chunk) = (send.to, send.file, send.chunk);
+            // Without an answer the other side asks someone else after a while.
+            if let Some(files) = files
+                && let Ok(Some(data)) = files.get(&chunk_key(file, chunk)).await
+            {
+                hub.send(to, Message::FileChunk { file, chunk, data });
+            }
+        }
         for device in drops {
             hub.disconnect(device);
         }
+    }
+    if let Some(files) = files.filter(|_| !file_deletes.is_empty()) {
+        let mut batch = Batch::new();
+        for key in file_deletes {
+            batch.delete(key);
+        }
+        // What stays is removed at the next start.
+        let _ = files.commit(batch).await;
     }
     if let Some((sender, gone)) = pusher {
         for push in pushes {

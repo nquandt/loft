@@ -8,7 +8,7 @@ use std::{
     time::Duration,
 };
 
-use loft_client::{Config, Handle, channel};
+use loft_client::{Config, Handle, Part, channel};
 use loft_net::Relays;
 use loft_store::{KeySource, Store};
 use tokio::sync::oneshot;
@@ -46,13 +46,19 @@ pub fn start(data: Option<PathBuf>, relay: Option<String>) -> io::Result<(Handle
     };
     let folder = data.map_or_else(app_data, Ok)?;
     std::fs::create_dir_all(&folder)?;
-    let file = folder.join("loft.db");
+    let (log, files) = (folder.join("loft.db"), folder.join("files.db"));
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
     let (handle, worker) = channel();
     let (send_end, ended) = mpsc::channel();
     let (stop, stopped) = oneshot::channel::<()>();
     thread::Builder::new().name("client".into()).spawn(move || {
-        let open = || Store::open(file.clone(), key.clone());
+        let open = |part| {
+            let file = match part {
+                Part::Log => &log,
+                Part::Files => &files,
+            };
+            Store::open(file.clone(), key.clone())
+        };
         let result = runtime.block_on(async {
             tokio::select! {
                 result = loft_client::run(open, config, relays, worker) => result,

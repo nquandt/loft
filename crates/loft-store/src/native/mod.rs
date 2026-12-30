@@ -45,6 +45,11 @@ impl Disk {
         self.run(move |database| database.load(&prefix)).await
     }
 
+    pub(crate) async fn keys(&self, prefix: &[u8]) -> Result<Vec<Vec<u8>>> {
+        let prefix = prefix.to_vec();
+        self.run(move |database| database.keys(&prefix)).await
+    }
+
     pub(crate) async fn get(&self, key: &[u8]) -> Result<Option<Vec<u8>>> {
         let key = key.to_vec();
         self.run(move |database| database.get(&key)).await
