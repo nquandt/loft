@@ -1,0 +1,12 @@
+[workspace]
+resolver = "3"
+members = ["pipe"]
+
+# Size-tuned build for the browser.
+[profile.wasm]
+inherits = "release"
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = "debuginfo"
