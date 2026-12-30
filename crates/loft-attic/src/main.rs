@@ -32,6 +32,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             println!(
                 "\nIt has no owner yet. Open this link in loft to make it yours, and show it to nobody:\n{link}\n"
             );
+        } else {
+            println!(
+                "\nKeep this link with your 24 words. A new device needs both when you have no other device left:\n{}\n",
+                attic.place_link(&site)
+            );
         }
     });
     tokio::select! {

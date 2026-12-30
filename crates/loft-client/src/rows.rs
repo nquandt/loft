@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 pub const KEYS: &[u8] = b"keys";
 pub const ME: &[u8] = b"me";
 pub const ADDING: &[u8] = b"adding";
+pub const JOINING: &[u8] = b"joining";
 pub const ATTICS: &[u8] = b"attics";
 pub const HINTS: &[u8] = b"hints";
 pub const CARD_NAMES: &[u8] = b"card names";

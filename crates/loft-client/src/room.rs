@@ -4,8 +4,8 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use loft_chat::{Conversation, Opened, Payload};
 use loft_data::{
-    Body, Control, DeviceId, Entry, KeyId, PersonId, Position, RecordHash, RoomId, SealKey,
-    SecretKey,
+    Body, Control, DeviceId, DeviceList, Entry, KeyId, PersonId, Position, RecordHash, RoomId,
+    SealKey, SecretKey, SignedDeviceList,
 };
 use loft_log::{Have, Refused, RoomLog};
 use loft_net::ConnectionKey;
@@ -171,17 +171,13 @@ impl Room {
     pub fn upkeep(
         &mut self,
         me: &Me,
+        mine: &DeviceList,
         device: &SecretKey,
         name: &str,
         random: [u8; 24],
     ) -> Option<Body> {
-        let (listed, _) = self.members.list(me.person)?;
-        if me.list.open().is_some_and(|mine| {
-            // Without its own list in the room, this device may not write there. Another device
-            // that was added at the same moment may have used the same number.
-            mine.number > listed.number || self.members.person_of(device.device()).is_none()
-        }) {
-            return Control::Devices(me.list.clone()).to_body();
+        if let Some(body) = self.missing_list(me, mine, device.device()) {
+            return Some(body);
         }
         let wanted = self.members.seal_keys_of(me.person);
         for (id, (_, key)) in &self.keys {
@@ -203,6 +199,25 @@ impl Room {
             return self.seal(device.device(), &Payload::Name(name.into()).to_bytes()?, random);
         }
         None
+    }
+
+    /// The list of `me`, if the room does not have all of it. `mine` is the same list, opened.
+    fn missing_list(&self, me: &Me, mine: &DeviceList, this: DeviceId) -> Option<Body> {
+        let (listed, signed) = self.members.list(me.person)?;
+        // Without its own list in the room, this device may not write there. Another device that
+        // was added at the same moment may have used the same number.
+        let unknown = self.members.person_of(this).is_none();
+        if !unknown && !mine.adds_to(listed) {
+            return None;
+        }
+        // A list that brings nothing to this one would be written again and again.
+        let news = |list: &SignedDeviceList| unknown || signed.join(list) != *signed;
+        let root = me.list.root()?;
+        // The root comes first where it is new: older versions of loft understand only that.
+        if root.open()?.contains(this) && (unknown || mine.number > listed.number) && news(&root) {
+            return Control::Devices(root).to_body();
+        }
+        (root != me.list && news(&me.list)).then(|| Control::Added(me.list.clone()).to_body())?
     }
 
     pub fn place(&self, message: RecordHash) -> Option<(DeviceId, u64)> {

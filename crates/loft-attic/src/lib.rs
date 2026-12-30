@@ -220,6 +220,12 @@ impl Attic {
         self.owner.is_none().then(|| Link::Attic(link).to_url(site))
     }
 
+    /// The link that leads a new device with the 24 words here. It gives no rights.
+    pub fn place_link(&self, site: &str) -> String {
+        let link = AtticLink { attic: self.connection_secret().public().0, secret: [0; 32] };
+        Link::Attic(link).to_url(site)
+    }
+
     pub fn take_effects(&mut self) -> Effects {
         std::mem::take(&mut self.out)
     }
@@ -318,7 +324,8 @@ impl Attic {
             | Wire::Receipts { .. }
             | Wire::SharePeers { .. }
             | Wire::ShareAttics { .. }
-            | Wire::Call { .. } => {}
+            | Wire::Call { .. }
+            | Wire::AddDevice(_) => {}
         }
     }
 

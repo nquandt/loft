@@ -75,6 +75,8 @@ pub enum Message {
     ShareAttics {
         attics: Vec<ConnectionKey>,
     },
+    /// One step of adding a device, as `loft_people::AddMessage` writes it.
+    AddDevice(Vec<u8>),
 }
 
 /// The caller picks it at random.
@@ -134,6 +136,7 @@ mod kind {
     pub const CALL_CANDIDATE: u16 = 33;
     pub const CALL_MIC: u16 = 34;
     pub const CALL_END: u16 = 35;
+    pub const ADD_DEVICE: u16 = 60;
 }
 
 /// Known kind, but the fields do not decode.
@@ -188,6 +191,7 @@ impl Message {
             Self::PushSubscription(subscription) => fields(kind::PUSH_SUBSCRIPTION, subscription),
             Self::SharePeers { peers } => fields(kind::SHARE_PEERS, peers),
             Self::ShareAttics { attics } => fields(kind::SHARE_ATTICS, attics),
+            Self::AddDevice(step) => fields(kind::ADD_DEVICE, step),
             Self::Call { call, signal } => match signal {
                 CallSignal::Ring => fields(kind::CALL_RING, call),
                 CallSignal::Offer(sdp) => fields(kind::CALL_OFFER, &(call, sdp)),
@@ -245,6 +249,7 @@ impl Message {
             kind::PUSH_SUBSCRIPTION => Self::PushSubscription(fields(rest)?),
             kind::SHARE_PEERS => Self::SharePeers { peers: fields(rest)? },
             kind::SHARE_ATTICS => Self::ShareAttics { attics: fields(rest)? },
+            kind::ADD_DEVICE => Self::AddDevice(fields(rest)?),
             kind::CALL_RING => Self::Call { call: fields(rest)?, signal: CallSignal::Ring },
             kind::CALL_OFFER => call(rest, CallSignal::Offer)?,
             kind::CALL_ANSWER => call(rest, CallSignal::Answer)?,

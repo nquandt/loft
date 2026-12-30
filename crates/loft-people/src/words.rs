@@ -56,6 +56,16 @@ impl fmt::Debug for Words {
     }
 }
 
+/// Three words for two people or two screens to compare.
+pub(crate) fn three_words(hash: &[u8; 32]) -> Option<[String; 3]> {
+    let list = Language::English.word_list();
+    let word = |i: usize| {
+        let number = u16::from_le_bytes([*hash.get(2 * i)?, *hash.get(2 * i + 1)?]);
+        list.get(usize::from(number) % list.len()).map(|w| (*w).to_owned())
+    };
+    Some([word(0)?, word(1)?, word(2)?])
+}
+
 /// The list of a new person. `recovery` is the public key of `words.recovery_secret()`.
 pub fn first_list(
     words: &Words,

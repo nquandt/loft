@@ -14,6 +14,7 @@ loft-client.workspace = true
 loft-data.workspace = true
 loft-log.workspace = true
 loft-net.workspace = true
+loft-people.workspace = true
 loft-store = { workspace = true, features = ["testing"] }
 postcard.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
