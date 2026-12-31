@@ -23,7 +23,7 @@ data-encoding.workspace = true
 env_logger = "0.11"
 gpui.workspace = true
 # Runtime shaders build without Xcode's Metal Toolchain.
-gpui_platform = { workspace = true, features = ["font-kit", "runtime_shaders"] }
+gpui_platform = { workspace = true, features = ["font-kit", "runtime_shaders", "wayland", "x11"] }
 loft-client.workspace = true
 loft-net = { workspace = true, features = ["webrtc"] }
 loft-store.workspace = true

@@ -40,11 +40,14 @@ impl Running {
 pub fn start(data: Option<PathBuf>, relay: Option<String>) -> io::Result<(Handle, Running)> {
     let config = Config { site: SITE.unwrap_or("https://loft.femur.dev").into(), calls: false };
     let relays = relay.map_or(Relays::Public, |url| Relays::Custom(vec![url]));
-    let key = match &data {
-        Some(folder) => KeySource::File(folder.join("key")),
-        None => KeySource::System { service: "loft".into(), account: "store".into() },
-    };
+    let own = data.is_some();
     let folder = data.map_or_else(app_data, Ok)?;
+    // Linux has no key store that is always there, so its key is a file that only its owner can read.
+    let key = if own || cfg!(not(any(target_os = "macos", windows))) {
+        KeySource::File(folder.join("key"))
+    } else {
+        KeySource::System { service: "loft".into(), account: "store".into() }
+    };
     std::fs::create_dir_all(&folder)?;
     let (log, files) = (folder.join("loft.db"), folder.join("files.db"));
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
