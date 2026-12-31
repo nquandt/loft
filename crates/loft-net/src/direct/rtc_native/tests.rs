@@ -101,8 +101,10 @@ async fn an_attempt_that_ends_says_so() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_peer_that_vanishes_is_noticed() {
-    let [a, b] = open().await;
-    drop(b);
+    let [a, mut b] = open().await;
+    drop(b.rtc);
+    // Until its task has ended it could still confirm what comes next.
+    while !matches!(b.news.recv().await, Some(News::Closed(1)) | None) {}
     // `Lane` has to notice: the peer cannot say anything over the channel.
     a.lane.write(&[1; 100], STALL).await;
     timeout(Duration::from_secs(4), a.lane.died()).await.expect("still alive");
