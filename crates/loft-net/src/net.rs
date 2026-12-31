@@ -374,16 +374,22 @@ impl fmt::Debug for Net {
 async fn accept(inner: Arc<Inner>) {
     while let Some(incoming) = inner.endpoint.accept().await {
         let handshake = inner.handshakes.clone().try_acquire_owned();
-        let place = inner.accepted.clone().try_acquire_owned();
-        let (Ok(handshake), Ok(place)) = (handshake, place) else {
-            incoming.refuse();
-            continue;
+        let full = inner.accepted.available_permits() == 0;
+        let handshake = match handshake {
+            Ok(handshake) if !full => handshake,
+            _ => {
+                incoming.refuse();
+                continue;
+            }
         };
         let inner = inner.clone();
         task::spawn(async move {
             // One time limit for the QUIC handshake and the Hello.
             let greet = async {
-                if let Ok(conn) = incoming.await {
+                let Ok(conn) = incoming.await else { return };
+                // Not sooner: a late packet of an attempt that was refused looks like a new one,
+                // and would hold the place until the time limit.
+                if let Ok(place) = inner.accepted.clone().try_acquire_owned() {
                     let _ = inner.greet(conn, place).await;
                 }
             };

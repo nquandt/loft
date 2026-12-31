@@ -12,10 +12,13 @@ async fn assert_alive(a: &mut Connection, b: &mut Connection) {
     assert_eq!(blob_len(&within(5, "to a", a.receive()).await.unwrap()), 2);
 }
 
-/// Reads events until nothing happens for a while. Returns the connections that are left.
+/// Reads events until there is a connection and nothing happens for a while. Returns the
+/// connections that are left. Without one it waits longer than the longest delay between attempts.
 async fn settle(events: &mut Events, dropped: &[ConnectionId]) -> Vec<Connection> {
     let mut open: Vec<Connection> = Vec::new();
-    while let Ok(event) = timeout(Duration::from_millis(1500), events.next()).await {
+    loop {
+        let patience = Duration::from_millis(if open.is_empty() { 15_000 } else { 1500 });
+        let Ok(event) = timeout(patience, events.next()).await else { return open };
         match event.unwrap() {
             Event::Connected(conn) => open.push(conn),
             Event::Disconnected { id, .. } => {
@@ -25,7 +28,6 @@ async fn settle(events: &mut Events, dropped: &[ConnectionId]) -> Vec<Connection
             }
         }
     }
-    open
 }
 
 #[tokio::test(flavor = "multi_thread")]
