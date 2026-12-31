@@ -240,6 +240,9 @@ impl Call {
             pc.on_track(None);
             pc.close();
         }
+        // It would go on working for nothing. The next call makes a new one.
+        drop(now);
+        self.factory = None;
     }
 
     async fn take(&mut self, input: Input) -> Result<()> {

@@ -124,7 +124,7 @@ fn talk(a: &Side, b: &Side) {
 #[test]
 fn two_people_talk_directly_and_hang_up() {
     let (a, b) = pair(false);
-    // The second call uses the same connection factory.
+    // Each call starts libWebRTC again.
     for _ in 0..2 {
         talk(&a, &b);
         until("direct", || [&a, &b].map(|it| it.state().unwrap().direct) == [Some(true); 2]);

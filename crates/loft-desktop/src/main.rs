@@ -86,12 +86,25 @@ fn main() {
                 ..Default::default()
             };
             let Arguments { link, data, relay, demo, .. } = arguments;
-            let (handle, folder) = match &demo {
+            let (handle, client) = match &demo {
                 #[cfg(feature = "demo")]
                 Some(scene) => (loft_ui::testing::start(scene, cx), None),
-                _ => real(data, relay, cx),
+                _ => real(data, relay),
             };
+            let (running, folder) = client.unzip();
             let talking = folder.as_ref().and_then(|folder| talk::start(&handle, folder, cx));
+            if let Some(mut running) = running {
+                let talking = talking.clone();
+                cx.on_app_quit(move |_| {
+                    // First, so that the client can still carry the goodbye.
+                    if let Some(talking) = &talking {
+                        talking.end();
+                    }
+                    running.end();
+                    async {}
+                })
+                .detach();
+            }
             let updating = folder.and_then(|folder| update::start(&folder, cx));
             let files = Rc::new(files::Disk::default());
             let update = updating.clone().map(|updating| {
@@ -129,16 +142,12 @@ fn host() -> Host {
     Host { device_label: device_label.into(), version: update::version(), ..Host::default() }
 }
 
-fn real(data: Option<String>, relay: Option<String>, cx: &mut App) -> (Handle, Option<PathBuf>) {
+fn real(
+    data: Option<String>,
+    relay: Option<String>,
+) -> (Handle, Option<(client::Running, PathBuf)>) {
     match client::start(data.map(Into::into), relay) {
-        Ok((handle, mut running, folder)) => {
-            cx.on_app_quit(move |_| {
-                running.end();
-                async {}
-            })
-            .detach();
-            (handle, Some(folder))
-        }
+        Ok((handle, running, folder)) => (handle, Some((running, folder))),
         Err(error) => {
             let (handle, worker) = channel();
             let stage = Stage::Failed(format!("loft cannot use its folder: {error}"));
