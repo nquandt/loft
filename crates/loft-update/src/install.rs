@@ -108,14 +108,27 @@ fn unpack(archive: &[u8], folder: &Path) -> Result<PathBuf> {
 /// A program for another chip or a newer system must not replace one that works.
 fn starts(program: &Path, version: &Version) -> Result<()> {
     let failed = |why: &str| Error::DoesNotStart(why.into());
-    let mut child = Command::new(program)
-        .arg("--version")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|error| failed(&error.to_string()))?;
     let start = Instant::now();
+    let mut child = loop {
+        let child = Command::new(program)
+            .arg("--version")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn();
+        match child {
+            Ok(child) => break child,
+            // On Linux a process that another thread starts holds our just written file open, until
+            // it becomes its own program.
+            Err(error)
+                if error.kind() == io::ErrorKind::ExecutableFileBusy
+                    && start.elapsed() < Duration::from_secs(5) =>
+            {
+                sleep(Duration::from_millis(20));
+            }
+            Err(error) => return Err(failed(&error.to_string())),
+        }
+    };
     while child.try_wait()?.is_none() {
         if start.elapsed() > Duration::from_secs(30) {
             child.kill().ok();
