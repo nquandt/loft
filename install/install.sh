@@ -24,6 +24,15 @@ main() {
   curl -fsSL "$from/loft-$target.tar.gz" -o "$fresh/loft.tar.gz" || stop "The download did not work."
   tar -xzf "$fresh/loft.tar.gz" -C "$fresh"
   [ -e "$fresh/$thing" ] || stop "The download is damaged."
+  if [ "$target" = linux-x64 ] && ! "$fresh/loft" --version >/dev/null 2>&1; then
+    missing=$(ldd "$fresh/loft" 2>/dev/null | sed -n 's/^[[:space:]]*\(.*\) => not found.*/\1/p' | tr '\n' ' ')
+    case "$missing" in
+      "") stop "loft does not start on this system. It may be too old." ;;
+      *) stop "This system lacks something that loft needs: $missing
+On Ubuntu or Debian this helps: sudo apt install libxkbcommon-x11-0 libxcb1 libx11-xcb1 libwayland-client0 libfontconfig1 libvulkan1
+Then run this again." ;;
+    esac
+  fi
   if [ -e "$folder/$thing" ]; then mv "$folder/$thing" "$fresh/old"; fi
   mv "$fresh/$thing" "$folder/$thing"
 

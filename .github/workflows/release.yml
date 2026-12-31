@@ -104,6 +104,12 @@ jobs:
       LOFT_QUIET: "1"
       FROM: https://github.com/${{ github.repository }}/releases/latest/download
     steps:
+      # A server lacks what a desktop has. Before that, the script must say so.
+      - if: runner.os == 'Linux'
+        run: |
+          if curl -fsSL "$FROM/install.sh" | sh 2> said.txt; then echo "nothing is missing here"; else grep "apt install" said.txt; fi
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends libxkbcommon-x11-0 libxcb1 libx11-xcb1 libwayland-client0 libfontconfig1 libvulkan1
       # Twice: the second time there is something to replace.
       - if: runner.os != 'Windows'
         run: |
