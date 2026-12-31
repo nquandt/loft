@@ -8,7 +8,9 @@ use gpui::{
     WindowBounds, WindowOptions, px, size,
 };
 use loft_client::{AddState, Attic, Content, Delivery, Handle, InviteState, Stage};
-use loft_ui::{Call, CallAction, CallPhase, Host, Loft, testing};
+use loft_ui::{
+    Call, CallAction, CallPhase, Host, Loft, Update, UpdateAction, Updates, set_updates, testing,
+};
 
 type Opened = Rc<RefCell<Option<(Entity<Loft>, AnyWindowHandle)>>>;
 
@@ -231,6 +233,33 @@ fn a_pasted_link_adds_a_device_without_a_further_tap(cx: &mut TestAppContext) {
     kim.tap("Done");
     kim.sees("Add another device");
     assert_eq!(adding(&kim), AddState::None);
+}
+
+#[gpui::test]
+fn a_new_version_comes_only_after_a_yes(cx: &mut TestAppContext) {
+    let done: Rc<RefCell<Vec<UpdateAction>>> = Rc::default();
+    let act = done.clone();
+    let updates = |state| Updates { state, by_itself: false };
+    let host = Host {
+        updates: Some(updates(Update::Newest)),
+        update: Some(Rc::new(move |action, _| act.borrow_mut().push(action))),
+        ..Host::default()
+    };
+    let mut sam = Person::with("talk", WIDE, host, cx);
+    sam.sees_no("Update");
+    sam.cx.update(|_, cx| set_updates(updates(Update::Found("9.9.9".into())), cx));
+    sam.settle();
+    assert!(done.borrow().is_empty(), "loft does nothing by itself");
+    sam.tap("Update");
+    assert_eq!(done.take(), [UpdateAction::Install]);
+    sam.cx.update(|_, cx| set_updates(updates(Update::Getting(40)), cx));
+    sam.settle();
+    sam.sees_no("Update");
+    sam.cx.update(|_, cx| set_updates(updates(Update::Ready("9.9.9".into())), cx));
+    sam.settle();
+    sam.tap("Update");
+    assert!(done.borrow().is_empty(), "a restart that loses a draft needs a clear yes");
+    sam.sees("title Sam");
 }
 
 #[gpui::test]

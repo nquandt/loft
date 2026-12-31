@@ -4,7 +4,7 @@ use gpui::{AnyElement, Context, Div, FontWeight, SharedString, div, prelude::*, 
 use loft_client::Attic;
 
 use crate::{
-    CallAction, Host, Notifications,
+    CallAction, Host, Notifications, Update, UpdateAction, Updates,
     app::{Loft, Place},
     parts::{self, Kind},
     theme::Theme,
@@ -133,7 +133,7 @@ impl Loft {
                 theme.low,
                 cx,
             ))
-            .child(parts::small(format!("Version {}", cx.global::<Host>().version), theme.low, cx))
+            .child(self.version(theme, cx))
             .children(
                 cx.global::<Host>()
                     .sizes
@@ -141,6 +141,73 @@ impl Loft {
                     .map(|sizes| parts::small(format!("Screen {}", sizes()), theme.low, cx)),
             );
         self.page("Settings", wide, theme, cx, content)
+    }
+
+    fn version(&self, theme: Theme, cx: &mut Context<Self>) -> Div {
+        let host = cx.global::<Host>();
+        let version = format!("Version {}", host.version);
+        let (Some(Updates { state, by_itself }), Some(act)) =
+            (host.updates.clone(), host.update.clone())
+        else {
+            return parts::small(version, theme.low, cx);
+        };
+        let (note, action) = match state {
+            Update::Newest => ("This is the newest version.".into(), Some("Look again")),
+            Update::Looking => ("Looking for a new version.".into(), None),
+            Update::Found(new) => (format!("Version {new} is here."), Some("Update")),
+            Update::Getting(part) => (format!("Getting the new version, {part}%."), None),
+            Update::Ready(new) => (
+                format!("Version {new} is ready. A restart loses what you have not sent."),
+                Some("Restart"),
+            ),
+            Update::Failed(why) => (format!("No update: {why}."), Some("Try again")),
+        };
+        let what = if matches!(action, Some("Update" | "Restart")) {
+            UpdateAction::Install
+        } else {
+            UpdateAction::Look
+        };
+        let row = |title: SharedString, note: SharedString| {
+            div().flex().items_center().gap(px(12.)).child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(parts::small(title, theme.ink, cx))
+                    .child(parts::small(note, theme.low, cx)),
+            )
+        };
+        let button = |label: &'static str, action: UpdateAction| {
+            let act = act.clone();
+            let kind = if action == UpdateAction::Install { Kind::Main } else { Kind::Quiet };
+            parts::button(label, kind, true, theme, cx, move |_, _, cx| act(action, cx))
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .child(parts::small("Updates", theme.low, cx).font_weight(FontWeight::MEDIUM))
+            .child(
+                parts::card(theme)
+                    .child(
+                        row(version.into(), note.into())
+                            .children(action.map(|label| button(label, what))),
+                    )
+                    .child(
+                        row(
+                            "Update by itself".into(),
+                            if by_itself {
+                                "On. loft restarts when you are not using it."
+                            } else {
+                                "Off. You choose when."
+                            }
+                            .into(),
+                        )
+                        .child(button(
+                            if by_itself { "Turn off" } else { "Turn on" },
+                            UpdateAction::ByItself(!by_itself),
+                        )),
+                    ),
+            )
     }
 
     fn call_settings(&self, theme: Theme, cx: &mut Context<Self>) -> Option<Div> {

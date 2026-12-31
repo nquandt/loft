@@ -35,6 +35,7 @@ loft-net = { path = "crates/loft-net" }
 n0-future = "0.3"
 loft-push = { path = "crates/loft-push" }
 loft-store = { path = "crates/loft-store" }
+loft-update = { path = "crates/loft-update" }
 loft-ui = { path = "crates/loft-ui" }
 loft-people = { path = "crates/loft-people" }
 loft-rules = { path = "crates/loft-rules" }

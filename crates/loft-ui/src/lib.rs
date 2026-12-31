@@ -30,6 +30,7 @@ pub use files::{Chosen, Files, Held, Saved};
 
 pub type TurnOn = Rc<dyn Fn(&mut App)>;
 pub type Share = Rc<dyn Fn(&str)>;
+pub type OnUpdate = Rc<dyn Fn(UpdateAction, &mut App)>;
 
 /// What the program knows about the device and does for the interface.
 #[derive(Clone)]
@@ -66,6 +67,9 @@ pub struct Host {
     pub share: Option<Share>,
     /// Picks, shows and saves files.
     pub files: Option<Rc<dyn Files>>,
+    /// Looks for new versions, if the program does that itself.
+    pub updates: Option<Updates>,
+    pub update: Option<OnUpdate>,
 }
 
 impl Global for Host {}
@@ -90,8 +94,43 @@ impl Default for Host {
             scan: None,
             share: None,
             files: None,
+            updates: None,
+            update: None,
         }
     }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Updates {
+    pub state: Update,
+    /// Without asking, when nobody uses loft.
+    pub by_itself: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Update {
+    Newest,
+    Looking,
+    /// There is this newer version.
+    Found(String),
+    /// How much of it is here, in percent.
+    Getting(u64),
+    /// This version waits for a restart, because a restart now would lose something.
+    Ready(String),
+    Failed(String),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum UpdateAction {
+    Look,
+    /// Gets the new version and restarts, or only restarts.
+    Install,
+    ByItself(bool),
+}
+
+/// Tells the interface about a change of the updates.
+pub fn set_updates(updates: Updates, cx: &mut App) {
+    cx.global_mut::<Host>().updates = Some(updates);
 }
 
 /// Messages shown while loft is closed.

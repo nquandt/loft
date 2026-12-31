@@ -36,8 +36,11 @@ impl Running {
     }
 }
 
-/// `data` keeps everything in that folder, also the key: for tests, and for a second copy.
-pub fn start(data: Option<PathBuf>, relay: Option<String>) -> io::Result<(Handle, Running)> {
+/// Also returns the folder of this person. `data` keeps everything in that folder, also the key: for tests, and for a second copy.
+pub fn start(
+    data: Option<PathBuf>,
+    relay: Option<String>,
+) -> io::Result<(Handle, Running, PathBuf)> {
     let config = Config { site: SITE.unwrap_or("https://loft.femur.dev").into(), calls: false };
     let relays = relay.map_or(Relays::Public, |url| Relays::Custom(vec![url]));
     let own = data.is_some();
@@ -75,7 +78,7 @@ pub fn start(data: Option<PathBuf>, relay: Option<String>) -> io::Result<(Handle
         drop(runtime);
         send_end.send(()).ok();
     })?;
-    Ok((handle, Running { ended, stop: Some(stop) }))
+    Ok((handle, Running { ended, stop: Some(stop) }, folder))
 }
 
 /// Where programs of this system keep data of one person on one computer.

@@ -1,0 +1,26 @@
+[package]
+name = "loft-update"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+data-encoding.workspace = true
+ed25519-dalek.workspace = true
+flate2 = "1"
+# The same as in iroh, with the system's certificates.
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+semver = { version = "1", features = ["serde"] }
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.10"
+tar = { version = "0.4", default-features = false }
+
+[dev-dependencies]
+getrandom.workspace = true
+tempfile = "3"
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt"] }

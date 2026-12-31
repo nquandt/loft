@@ -1,0 +1,121 @@
+# A tag such as v0.1.0 makes a release. See docs/releases.md.
+name: Release
+
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    uses: ./.github/workflows/ci.yml
+
+  build:
+    name: Build for ${{ matrix.target }}
+    runs-on: ${{ matrix.system }}
+    timeout-minutes: 60
+    strategy:
+      matrix:
+        include:
+          - { target: mac-arm64, system: macos-15 }
+          - { target: windows-x64, system: windows-2025 }
+          # An older system, so that the program also starts on older ones.
+          - { target: linux-x64, system: ubuntu-22.04 }
+    defaults:
+      run: { shell: bash }
+    env:
+      # Only the program's own code: no cache that another run could have filled.
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - run: echo "LOFT_RELEASE=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
+      - if: runner.os == 'Linux'
+        run: .github/linux-packages.sh
+      - if: runner.os == 'macOS'
+        run: |
+          crates/loft-desktop/bundle-mac.sh
+          mkdir out && mv target/mac/*.tar.gz out/
+      - if: runner.os == 'Windows'
+        env:
+          # Without the C runtime that some PCs lack.
+          RUSTFLAGS: -C target-feature=+crt-static
+        run: |
+          cargo build --locked --release -p loft-desktop --no-default-features
+          mkdir out && tar -czf "out/loft-$TARGET.tar.gz" -C target/release loft.exe
+      - if: runner.os == 'Linux'
+        run: |
+          cargo build --locked --release -p loft-desktop --no-default-features
+          strip target/release/loft
+          mkdir out && tar -czf "out/loft-$TARGET.tar.gz" -C target/release loft
+      - name: The packed program starts and knows its version
+        run: |
+          mkdir try && tar -xzf "out/loft-$TARGET.tar.gz" -C try
+          program=$(find try -type f \( -name loft -o -name loft.exe \))
+          test "$("$program" --version | tr -d '\r')" = "loft $LOFT_RELEASE"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: "loft-${{ matrix.target }}", path: out, if-no-files-found: error }
+
+  publish:
+    needs: [check, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    # Only version tags can use this environment, which holds the signing key.
+    environment: release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { path: out, merge-multiple: true }
+      - run: cargo build --locked -p loft-update --example release
+      - name: Sign
+        env:
+          LOFT_RELEASE_SECRET: ${{ secrets.LOFT_RELEASE_SECRET }}
+        run: target/debug/examples/release seal "${GITHUB_REF_NAME#v}" out
+      - run: target/debug/examples/release check "${GITHUB_REF_NAME#v}" out "$(cat crates/loft-desktop/release-key.txt)"
+      # A draft first: programs that look for the newest release must never find half of one.
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp install/install.sh install/install.ps1 out/
+          gh release create "$GITHUB_REF_NAME" out/* --repo "$GITHUB_REPOSITORY" --verify-tag --draft --generate-notes --title "loft ${GITHUB_REF_NAME#v}"
+          gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft=false --latest
+
+  # What a person does, on a computer that has never seen loft.
+  install:
+    name: Install on ${{ matrix.system }}
+    needs: publish
+    runs-on: ${{ matrix.system }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        system: [macos-15, windows-2025, ubuntu-24.04]
+    env:
+      LOFT_QUIET: "1"
+      FROM: https://github.com/${{ github.repository }}/releases/latest/download
+    steps:
+      # Twice: the second time there is something to replace.
+      - if: runner.os != 'Windows'
+        run: |
+          for time in 1 2; do curl -fsSL "$FROM/install.sh" | sh; done
+          case "$(uname)" in
+            Darwin) program=~/Applications/loft.app/Contents/MacOS/loft ;;
+            *) program=~/.local/bin/loft ;;
+          esac
+          test "$("$program" --version)" = "loft ${GITHUB_REF_NAME#v}"
+      - if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          foreach ($time in 1, 2) { irm "$env:FROM/install.ps1" | iex }
+          $said = & "$env:LOCALAPPDATA\Programs\loft\loft.exe" --version | Out-String
+          if ($said.Trim() -ne "loft $($env:GITHUB_REF_NAME.TrimStart('v'))") { throw "it says: $said" }

@@ -29,6 +29,9 @@ impl Process {
     }
 
     pub async fn signal(&mut self, signal: &str) {
+        if signal == "KILL" {
+            return self.0.kill().await.unwrap();
+        }
         let pid = self.0.id().unwrap().to_string();
         let status = Command::new("kill").args([&format!("-{signal}"), &pid]).status().await;
         assert!(status.unwrap().success());

@@ -6,7 +6,7 @@ use gpui::{
     AnyWindowHandle, AppContext as _, Bounds, Point, TestAppContext, WindowAppearance,
     WindowBounds, WindowOptions, px, size,
 };
-use loft_ui::{Assets, Host, Notifications, testing};
+use loft_ui::{Assets, Host, Notifications, Update, Updates, testing};
 
 pub fn run(folder: &Path) {
     std::fs::create_dir_all(folder).expect("make the folder");
@@ -33,6 +33,11 @@ pub fn run(folder: &Path) {
                     turn_on_notifications: Some(Rc::new(|_| {})),
                     files: Some(Rc::new(testing::System::default())),
                     share: phone.then(|| Rc::new(|_: &str| {}) as Rc<_>),
+                    updates: (*scene == "settings" && !phone).then(|| Updates {
+                        state: Update::Found("0.2.0".into()),
+                        by_itself: false,
+                    }),
+                    update: Some(Rc::new(|_, _| {})),
                     ..Host::default()
                 };
                 let bounds = Bounds::new(Point::default(), size(px(width), px(height)));

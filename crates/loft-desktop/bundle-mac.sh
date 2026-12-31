@@ -1,9 +1,11 @@
 #!/bin/sh
-# Builds loft.app for this kind of Mac and puts it, zipped too, into target/mac.
+# Builds loft.app for this kind of Mac and puts it, packed too, into target/mac.
 #   crates/loft-desktop/bundle-mac.sh
 # LOFT_SITE is built in if it is set (see src/client.rs).
-# The app is signed only for this computer. Another Mac asks once: System Settings, Privacy &
-# Security, Open Anyway. That ends with an Apple developer certificate.
+# LOFT_RELEASE makes it a release with that version, which looks for newer ones.
+# The app has no Apple developer certificate. A Mac asks about it only if a browser downloaded it.
+# Its fixed requirement lets the next version read the key in the Keychain without a question. Any
+# other app of this person could claim the same name, until loft has a certificate.
 set -eu
 cd "$(dirname "$0")/../.."
 target=${CARGO_TARGET_DIR:-target}
@@ -34,14 +36,15 @@ cat > "$app/Contents/Info.plist" <<PLIST
   <key>CFBundleExecutable</key><string>loft</string>
   <key>CFBundleIconFile</key><string>loft</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>0.1</string>
+  <key>CFBundleShortVersionString</key><string>${LOFT_RELEASE:-0.0.0}</string>
   <key>CFBundleVersion</key><string>1</string>
   <key>LSMinimumSystemVersion</key><string>12.0</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSLocalNetworkUsageDescription</key><string>loft connects directly to your other devices and friends on the same network.</string>
 </dict></plist>
 PLIST
-codesign --force --sign - "$app"
+codesign --force --sign - --requirements '=designated => identifier "dev.femur.loft"' "$app"
 codesign --verify --strict "$app"
-ditto -c -k --keepParent "$app" "$out/loft-mac.zip"
-du -sh "$app" "$out/loft-mac.zip"
+# Without the Mac's own extra files, which other unpackers take for a second thing in the archive.
+COPYFILE_DISABLE=1 tar -czf "$out/loft-mac-$(uname -m | sed s/x86_64/x64/).tar.gz" --no-xattrs -C "$out" loft.app
+du -sh "$app" "$out"/*.tar.gz

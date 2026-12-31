@@ -10,7 +10,7 @@ use serde_json::Value;
 /// layer or an earlier one, and features never depend on each other.
 const LAYERS: &[(&str, &[&str])] = &[
     ("base", &["loft-data", "loft-rules"]),
-    ("adapter", &["loft-seal", "loft-log", "loft-net", "loft-store", "loft-push"]),
+    ("adapter", &["loft-seal", "loft-log", "loft-net", "loft-store", "loft-push", "loft-update"]),
     ("testkit", &[]),
     (FEATURE, &["loft-chat", "loft-files", "loft-people"]),
     ("client", &["loft-client"]),

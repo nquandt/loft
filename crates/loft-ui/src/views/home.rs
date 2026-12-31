@@ -4,7 +4,7 @@ use gpui::{AnyElement, Context, FontWeight, MouseButton, Role, SharedString, div
 use loft_client::{Attic, Conversation, ConversationId, Invite, InviteState};
 
 use crate::{
-    Host, Notifications,
+    Host, Notifications, Update, UpdateAction,
     app::{Loft, Place},
     conversation::shown,
     parts::{self, Kind},
@@ -64,6 +64,7 @@ impl Loft {
                     )
                     .child(self.search_button(theme, cx))
                     .child(self.open_button("plus", "New conversation", Place::New, theme, cx))
+                    .children(self.update_button(theme, cx))
                     .child(self.open_button("gear", "Settings", Place::Settings, theme, cx)),
             )
             .child(
@@ -129,8 +130,29 @@ impl Loft {
                             .font_weight(FontWeight::MEDIUM)
                             .child(me),
                     )
+                    .children(self.update_button(theme, cx))
                     .child(self.open_button("gear", "Settings", Place::Settings, theme, cx)),
             )
+    }
+
+    /// A new version is here. The settings say more about it.
+    fn update_button(&self, theme: Theme, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let host = cx.global::<Host>();
+        let act = host.update.clone()?;
+        let waits = match host.updates.as_ref()?.state {
+            Update::Found(_) => false,
+            // The settings say what a restart would lose.
+            Update::Ready(_) => true,
+            _ => return None,
+        };
+        let press = cx.listener(move |this, _, window, cx| {
+            if waits {
+                this.go(Place::Settings, window, cx);
+            } else {
+                act(UpdateAction::Install, cx);
+            }
+        });
+        Some(parts::button("Update", Kind::Quiet, true, theme, cx, press))
     }
 
     fn search_button(&self, theme: Theme, cx: &mut Context<Self>) -> impl IntoElement {

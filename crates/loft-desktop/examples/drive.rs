@@ -18,7 +18,7 @@ fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
     let mut arguments = std::env::args().skip(1);
     let folder = arguments.next().expect("a folder for the data");
-    let (handle, mut running) =
+    let (handle, mut running, _) =
         client::start(Some(folder.into()), arguments.next()).expect("the client starts");
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
     let mut shown = handle.clone();

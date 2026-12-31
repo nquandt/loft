@@ -2,10 +2,11 @@
 //!   loft [link]            open loft, and an invite or attic link in it
 //!   loft --data FOLDER     keep everything in that folder: for tests, or a second person
 //!   loft --relay URL       use only this relay: for tests
+//!   loft --version        only say the version
 //!   loft --demo[=scene]    the interface with a client that only pretends
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use std::{rc::Rc, sync::Arc};
+use std::{path::PathBuf, rc::Rc, sync::Arc};
 
 use gpui::{
     App, Bounds, KeyBinding, Menu, MenuItem, QuitMode, TitlebarOptions, WindowBounds,
@@ -18,6 +19,7 @@ mod client;
 mod files;
 #[cfg(feature = "shots")]
 mod shots;
+mod update;
 
 actions!(loft, [Quit]);
 
@@ -50,6 +52,10 @@ impl Arguments {
 
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
+    // The updater asks a new version this before it takes the place of the old one.
+    if std::env::args().nth(1).as_deref() == Some("--version") {
+        return println!("loft {}", update::version());
+    }
     let arguments = Arguments::read(std::env::args().skip(1));
     #[cfg(feature = "shots")]
     if let Some(folder) = arguments.shots {
@@ -78,15 +84,22 @@ fn main() {
                 ..Default::default()
             };
             let Arguments { link, data, relay, demo, .. } = arguments;
-            let handle = match &demo {
+            let (handle, folder) = match &demo {
                 #[cfg(feature = "demo")]
-                Some(scene) => loft_ui::testing::start(scene, cx),
+                Some(scene) => (loft_ui::testing::start(scene, cx), None),
                 _ => real(data, relay, cx),
             };
+            let updating = folder.and_then(|folder| update::start(&folder, cx));
             let files = Rc::new(files::Disk::default());
-            let host = Host { files: Some(files.clone()), ..host() };
+            let update = updating.clone().map(|updating| {
+                Rc::new(move |action, cx: &mut App| updating.act(action, cx)) as Rc<_>
+            });
+            let host = Host { files: Some(files.clone()), update, ..host() };
             loft_ui::open(handle, host, options, cx, move |loft, window, cx| {
                 files.connect(loft.clone(), window.window_handle());
+                if let Some(updating) = updating {
+                    updating.connect(&loft, cx);
+                }
                 #[cfg(feature = "demo")]
                 if let Some(scene) = &demo {
                     loft.update(cx, |loft, cx| loft_ui::testing::visit(loft, scene, window, cx));
@@ -100,28 +113,24 @@ fn main() {
 
 fn host() -> Host {
     let device_label = if cfg!(target_os = "macos") { "Mac" } else { "PC" };
-    Host {
-        device_label: device_label.into(),
-        version: option_env!("LOFT_VERSION").unwrap_or("not released").into(),
-        ..Host::default()
-    }
+    Host { device_label: device_label.into(), version: update::version(), ..Host::default() }
 }
 
-fn real(data: Option<String>, relay: Option<String>, cx: &mut App) -> Handle {
+fn real(data: Option<String>, relay: Option<String>, cx: &mut App) -> (Handle, Option<PathBuf>) {
     match client::start(data.map(Into::into), relay) {
-        Ok((handle, mut running)) => {
+        Ok((handle, mut running, folder)) => {
             cx.on_app_quit(move |_| {
                 running.end();
                 async {}
             })
             .detach();
-            handle
+            (handle, Some(folder))
         }
         Err(error) => {
             let (handle, worker) = channel();
             let stage = Stage::Failed(format!("loft cannot use its folder: {error}"));
             worker.snapshots.send_replace(Arc::new(Snapshot { stage, ..Snapshot::default() }));
-            handle
+            (handle, None)
         }
     }
 }

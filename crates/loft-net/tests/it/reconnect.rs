@@ -121,6 +121,7 @@ async fn wake_ends_a_long_wait() {
 
 /// A stopped process is like a phone without network: nothing arrives, and nobody says goodbye.
 #[tokio::test(flavor = "multi_thread")]
+#[cfg_attr(windows, ignore = "only Unix can pause a process")]
 async fn a_dead_connection_is_noticed_and_comes_back() {
     let (net, mut events) = local(1).await;
     let mut child = Process::start(2, &address(&net).await).await;
@@ -137,6 +138,7 @@ async fn a_dead_connection_is_noticed_and_comes_back() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+#[cfg_attr(windows, ignore = "only Unix can pause a process")]
 async fn wake_notices_a_dead_connection_sooner_and_keeps_a_living_one() {
     let (net, mut events) = local(1).await;
     let target = address(&net).await;

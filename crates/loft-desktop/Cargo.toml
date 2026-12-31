@@ -28,6 +28,7 @@ loft-client.workspace = true
 loft-net = { workspace = true, features = ["webrtc"] }
 loft-store.workspace = true
 loft-ui.workspace = true
+loft-update.workspace = true
 image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
 log = "0.4"
 loft-files.workspace = true

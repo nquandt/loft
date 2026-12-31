@@ -29,7 +29,16 @@ async fn relay() -> (Server, Relays) {
 }
 
 fn store(folder: &Path, name: &str) -> impl Future<Output = loft_store::Result<Store>> + use<> {
-    Store::open(folder.join(name), KeySource::File(folder.join(format!("{name}.key"))))
+    let key = if cfg!(unix) {
+        KeySource::File(folder.join(format!("{name}.key")))
+    } else {
+        // A key file works on Unix only. The folder has a new name each time.
+        KeySource::System {
+            service: "loft-e2e".into(),
+            account: folder.join(name).display().to_string(),
+        }
+    };
+    Store::open(folder.join(name), key)
 }
 
 impl App {
