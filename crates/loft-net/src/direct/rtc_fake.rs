@@ -2,7 +2,7 @@
 
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex, MutexGuard, OnceLock},
+    sync::{Arc, Mutex, MutexGuard, OnceLock, Weak},
 };
 
 use n0_future::task::{self, AbortOnDropHandle};
@@ -30,7 +30,8 @@ struct End {
 
 #[derive(Default)]
 struct World {
-    weather: HashMap<usize, Weather>,
+    /// By address. The `Weak` keeps the address from being used for another connection later.
+    weather: HashMap<usize, (Weak<Shared>, Weather)>,
     ends: HashMap<String, End>,
     next: usize,
 }
@@ -41,7 +42,9 @@ fn world() -> MutexGuard<'static, World> {
 }
 
 pub fn weather<T>(side: &Arc<Shared>, change: impl FnOnce(&mut Weather) -> T) -> T {
-    change(world().weather.entry(Arc::as_ptr(side) as usize).or_default())
+    let address = Arc::as_ptr(side) as usize;
+    let new = || (Arc::downgrade(side), Weather::default());
+    change(&mut world().weather.entry(address).or_insert_with(new).1)
 }
 
 pub struct Rtc {

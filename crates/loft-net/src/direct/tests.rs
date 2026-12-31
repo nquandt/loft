@@ -284,3 +284,12 @@ fn signals_survive_the_wire() {
     assert!(matches!(Signal::decode(&[49]), Ok(Some(Signal::Unknown))));
     assert!(matches!(Signal::decode(&numbered(1, 1).encode().unwrap()), Ok(None)));
 }
+
+#[test]
+fn the_fake_never_mixes_up_two_connections() {
+    for _ in 0..1000 {
+        let (shared, ..) = Shared::new();
+        assert_eq!(weather(&shared, |w| w.attempts), 0);
+        weather(&shared, |w| w.attempts = 1);
+    }
+}
