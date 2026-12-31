@@ -264,11 +264,15 @@ fn neither_ffmpeg_nor_openh264_is_in_the_program() {
     let (a, b) = pair(false);
     talk(&a, &b);
     let program = std::fs::read(std::env::current_exe().unwrap()).unwrap();
-    let has = |word: &[u8]| program.windows(word.len()).any(|it| it == word);
-    assert!(has(b"libvpx"), "it searches in the right file");
+    let find = |word: &[u8]| {
+        let at = program.windows(word.len()).position(|it| it == word)?;
+        let around = &program[at.saturating_sub(120)..(at + 120).min(program.len())];
+        Some(String::from_utf8_lossy(around).replace('\0', "|"))
+    };
+    assert!(find(b"libvpx").is_some(), "it searches in the right file");
     // Backwards, so that the test does not find itself.
     for word in ["cvaL", "cedocvabil", "]462HnepO["] {
         let word: String = word.chars().rev().collect();
-        assert!(!has(word.as_bytes()), "{word}");
+        assert_eq!(find(word.as_bytes()), None, "{word}");
     }
 }
