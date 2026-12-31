@@ -55,7 +55,9 @@ async fn a_place_is_free_again_after_the_last_event() {
     assert!(b.connect(&target).await.is_err());
     drop(conn);
     disconnected(&mut events).await;
-    assert_eq!(b.connect(&target).await, Ok(peer(1)));
+    let begin = Instant::now();
+    let result = b.connect(&target).await;
+    assert_eq!(result, Ok(peer(1)), "after {:?}", begin.elapsed());
     assert_eq!(connected(&mut events).await.peer(), peer(3));
 }
 

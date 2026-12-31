@@ -1,4 +1,4 @@
-use std::process::Stdio;
+use std::{io::Write as _, process::Stdio};
 
 use loft_net::*;
 use tokio::{
@@ -49,7 +49,8 @@ async fn peer_process() {
     while let Some(event) = events.next().await {
         if let Event::Connected(conn) = event {
             open.push(conn);
-            println!("\npeer connected");
+            // Nobody reads this after the first time. `println!` would end the process then.
+            let _ = writeln!(std::io::stdout(), "\npeer connected");
         }
     }
 }
