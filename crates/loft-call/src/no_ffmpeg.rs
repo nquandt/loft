@@ -9,10 +9,13 @@ use std::{
     hint::black_box,
 };
 
+// For Linux, LiveKit has put `LK_` before the names of FFmpeg, but not before those of OpenH264.
+
 macro_rules! nothing {
     ($($name:ident)*) => {$(
         // SAFETY: FFmpeg is not linked, so the name exists only once. Callers read a null pointer.
-        #[unsafe(no_mangle)]
+        #[cfg_attr(target_os = "linux", unsafe(export_name = concat!("LK_", stringify!($name))))]
+        #[cfg_attr(not(target_os = "linux"), unsafe(no_mangle))]
         extern "C" fn $name() -> *mut c_void {
             std::ptr::null_mut()
         }
@@ -22,7 +25,8 @@ macro_rules! nothing {
 macro_rules! fails {
     ($($name:ident)*) => {$(
         // SAFETY: as above. Callers read a negative number as an error.
-        #[unsafe(no_mangle)]
+        #[cfg_attr(target_os = "linux", unsafe(export_name = concat!("LK_", stringify!($name))))]
+        #[cfg_attr(not(target_os = "linux"), unsafe(no_mangle))]
         extern "C" fn $name() -> c_int {
             -1
         }
@@ -32,9 +36,18 @@ macro_rules! fails {
 nothing! {
     av_buffer_create av_buffer_get_opaque av_frame_alloc av_frame_free av_frame_unref
     av_packet_alloc av_packet_free avcodec_align_dimensions avcodec_find_decoder
-    WelsDestroySVCEncoder
 }
-fails! { av_image_check_size avcodec_open2 avcodec_receive_frame avcodec_send_packet WelsCreateSVCEncoder }
+fails! { av_image_check_size avcodec_open2 avcodec_receive_frame avcodec_send_packet }
+
+// SAFETY: OpenH264 is not linked, so the name exists only once. Not zero is an error.
+#[unsafe(no_mangle)]
+extern "C" fn WelsCreateSVCEncoder() -> c_int {
+    -1
+}
+
+// SAFETY: as above. Without an encoder nobody calls it.
+#[unsafe(no_mangle)]
+extern "C" fn WelsDestroySVCEncoder() {}
 
 /// Must be called before anything of libWebRTC. The linker takes this file only if the program uses
 /// something of it, and it must have it before it looks for the same names in libwebrtc.
@@ -49,14 +62,16 @@ pub fn leave_out() {
 type Settings = [u64; 4096];
 
 // SAFETY: as above.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "linux", unsafe(export_name = "LK_avcodec_alloc_context3"))]
+#[cfg_attr(not(target_os = "linux"), unsafe(no_mangle))]
 extern "C" fn avcodec_alloc_context3() -> *mut Settings {
     Box::into_raw(Box::new([0; 4096]))
 }
 
 /// # Safety
 /// `settings` points to null or to a result of `avcodec_alloc_context3`.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "linux", unsafe(export_name = "LK_avcodec_free_context"))]
+#[cfg_attr(not(target_os = "linux"), unsafe(no_mangle))]
 unsafe extern "C" fn avcodec_free_context(settings: *mut *mut Settings) {
     // SAFETY: the caller promises it, and the null pointer that stays prevents a second time.
     unsafe {
