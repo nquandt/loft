@@ -9,7 +9,9 @@ Can the desktop program make voice, video and screen calls with the web app as i
 - **Relay: the engine of `trials/voice-native`.** libWebRTC gives us no Opus packets, so the web app's datagrams need our own Opus and jitter buffer. Both were used together here.
 - **Conditions:** the bindings have gaps and crash on some calls (below), and FFmpeg must be left out for its licence.
 
-**No real microphone, camera, speaker, screen or window was opened. Windows was not built. Nobody has heard or seen this yet.**
+**No real microphone, camera, speaker, screen or window was opened. Nobody has heard or seen this yet.**
+
+**Later:** it also builds and connects on Windows and Linux, on GitHub's computers. Windows needs the C runtime inside the program (`+crt-static`). Linux needs clang 21 and must link GLib, which the bindings forget. On Windows the program says that it can send H.264, but the stubs cannot: take it out before pictures come. The voice part became `crates/loft-call`.
 
 ## How it works
 

@@ -9,6 +9,8 @@ The tag runs all checks again, builds for each system, starts each packed progra
 
 A release cannot be taken back from those who have it. Make a newer one instead.
 
+`licenses.txt`, a file of each release, has the licence texts of everything inside the program.
+
 ## How an update works
 
 `crates/loft-update` does the work, `crates/loft-desktop/src/update.rs` decides when.

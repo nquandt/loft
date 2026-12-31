@@ -1,5 +1,8 @@
 //! `cargo xtask layers`: checks the crate graph against `LAYERS`.
 //! `cargo xtask check`: also checks that each crate compiles alone, and the wasm crates for wasm.
+//! `cargo xtask licenses TARGET`: prints the licence texts for a release.
+
+mod licenses;
 
 use std::collections::BTreeMap;
 use std::process::{Command, ExitCode};
@@ -64,7 +67,10 @@ fn main() -> ExitCode {
     let result = match task.as_str() {
         "layers" => layers().map(|_| ()),
         "check" => check(),
-        _ => Err("usage: cargo xtask <layers|check>".into()),
+        "licenses" => {
+            licenses::print(std::env::args().nth(2).as_deref().unwrap_or("target").as_ref())
+        }
+        _ => Err("usage: cargo xtask <layers|check|licenses>".into()),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

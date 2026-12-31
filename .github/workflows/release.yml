@@ -42,6 +42,7 @@ jobs:
         run: |
           crates/loft-desktop/bundle-mac.sh
           mkdir out && mv target/mac/*.tar.gz out/
+          cargo xtask licenses target/release/build > out/licenses.txt
       - if: runner.os == 'Windows'
         run: |
           cargo build --locked --release -p loft-desktop --no-default-features
