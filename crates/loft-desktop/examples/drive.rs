@@ -4,12 +4,19 @@
 //!
 //! `person NAME`, `saved`, `invite`, `open LINK`, `match`, `say TEXT`, `file PATH`, `get NAME`,
 //! `save NAME PATH`, `quit`. All of them mean the first conversation.
+//!
+//! Calls: `ring`, `answer`, `mute yes|no`, `hangup`, with a tone of 600 Hz for a microphone. What
+//! happens goes to the standard error as `call: STATE` and, for each time that the tone of 1000 Hz
+//! starts, `heard: TIME`.
 
+#[path = "../src/calls.rs"]
+mod calls;
 #[path = "../src/client.rs"]
 mod client;
 
 use std::{io::BufRead, path::Path, sync::Arc};
 
+use loft_call::{Action, Calls, Options, testing::FakeDevices};
 use loft_client::{
     Bytes, Command, Content, Conversation, Handle, InviteState, MessageId, NewFile, SendingId,
 };
@@ -27,6 +34,7 @@ fn main() {
             println!("{snapshot:?}");
         }
     });
+    let calls = pretend_to_call(&handle, &runtime);
     let mut files = 0;
     for line in std::io::stdin().lock().lines() {
         let line = line.expect("a line");
@@ -34,11 +42,67 @@ fn main() {
         if order == "quit" {
             break;
         }
+        if let Some(action) = call_action(&handle, order, rest) {
+            calls.act(action);
+            continue;
+        }
         files += 1;
         obey(&handle, &runtime, order, rest, files);
     }
-    drop(handle);
+    drop((handle, calls));
     running.end();
+}
+
+/// `RELAY_ONLY` in the environment: calls never connect directly.
+fn pretend_to_call(handle: &Handle, runtime: &tokio::runtime::Runtime) -> Arc<Calls> {
+    let devices = FakeDevices::new(600.0, 1000.0);
+    let ear = devices.ear.clone();
+    let options = Options {
+        devices: Box::new(move || Box::new(devices.clone())),
+        real: false,
+        stun: vec![],
+        relay_only: std::env::var_os("RELAY_ONLY").is_some(),
+    };
+    let calls = calls::start(handle, options, |state| eprintln!("call: {state:?}"));
+    let calls = Arc::new(calls.expect("the calls start"));
+    calls.act(Action::Numbers(true));
+    let mut events = handle.take_calls().expect("nobody else takes them");
+    let to = Arc::downgrade(&calls);
+    runtime.spawn(async move {
+        while let Some(event) = events.recv().await {
+            let Some(to) = to.upgrade() else { return };
+            to.hear(calls::heard(event));
+        }
+    });
+    runtime.spawn(async move {
+        let mut quiet = 0;
+        loop {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            if ear.level() < 0.05 {
+                quiet += 1;
+                continue;
+            }
+            if quiet > 40 {
+                let now = std::time::UNIX_EPOCH.elapsed().unwrap_or_default();
+                eprintln!("heard: {}", now.as_millis());
+            }
+            quiet = 0;
+        }
+    });
+    calls
+}
+
+fn call_action(handle: &Handle, order: &str, rest: &str) -> Option<Action> {
+    Some(match order {
+        "ring" => {
+            let snapshot = handle.snapshot();
+            Action::Start(snapshot.conversations.first().expect("a conversation").id.0)
+        }
+        "answer" => Action::Answer,
+        "mute" => Action::Mute(rest == "yes"),
+        "hangup" => Action::HangUp,
+        _ => return None,
+    })
 }
 
 fn obey(handle: &Handle, runtime: &tokio::runtime::Runtime, order: &str, rest: &str, number: u64) {

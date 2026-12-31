@@ -30,6 +30,7 @@ pub use files::{Chosen, Files, Held, Saved};
 
 pub type TurnOn = Rc<dyn Fn(&mut App)>;
 pub type Share = Rc<dyn Fn(&str)>;
+pub type OnCall = Rc<dyn Fn(CallAction, &mut App)>;
 pub type OnUpdate = Rc<dyn Fn(UpdateAction, &mut App)>;
 
 /// What the program knows about the device and does for the interface.
@@ -57,7 +58,7 @@ pub struct Host {
     /// Asks for permission and subscribes. Runs inside the person's tap.
     pub turn_on_notifications: Option<TurnOn>,
     /// Makes voice calls, if the program can. Runs inside the person's tap.
-    pub calls: Option<Rc<dyn Fn(CallAction)>>,
+    pub calls: Option<OnCall>,
     pub call: Option<Call>,
     pub call_choices: CallChoices,
     /// Opens the camera to scan a code, if there is one. What it sees goes to `Loft::scanned`. Runs
@@ -172,7 +173,8 @@ pub enum CallAction {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct CallChoices {
     pub numbers: bool,
-    pub sharp: bool,
+    /// `None` where no screen can be shared.
+    pub sharp: Option<bool>,
 }
 
 /// The one call of this device.
@@ -192,6 +194,19 @@ pub struct Call {
     pub camera: Option<bool>,
     pub screen: Option<bool>,
     pub seconds: u32,
+    /// How good the connection is, if the person wants to see that and loft itself draws it.
+    pub numbers: Option<CallNumbers>,
+}
+
+/// What is not known is missing.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct CallNumbers {
+    /// There and back, in ms.
+    pub trip: Option<f64>,
+    /// In percent, of the sound that comes in.
+    pub lost: Option<f64>,
+    /// Of their voice, in ms, about.
+    pub delay: Option<f64>,
 }
 
 #[derive(Clone, Debug, PartialEq)]

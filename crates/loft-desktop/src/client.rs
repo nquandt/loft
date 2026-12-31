@@ -41,7 +41,7 @@ pub fn start(
     data: Option<PathBuf>,
     relay: Option<String>,
 ) -> io::Result<(Handle, Running, PathBuf)> {
-    let config = Config { site: SITE.unwrap_or("https://loft.femur.dev").into(), calls: false };
+    let config = Config { site: SITE.unwrap_or("https://loft.femur.dev").into(), calls: true };
     let relays = relay.map_or(Relays::Public, |url| Relays::Custom(vec![url]));
     let own = data.is_some();
     let folder = data.map_or_else(app_data, Ok)?;

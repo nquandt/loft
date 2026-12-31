@@ -12,7 +12,7 @@ use wasm_bindgen::{JsCast as _, JsValue};
 use crate::host::{self, get};
 
 /// Runs inside the person's tap.
-pub fn act(action: CallAction) {
+pub fn act(action: CallAction, _: &mut App) {
     match action {
         CallAction::Start(ConversationId(id)) => host::call("startCall", &HEXLOWER.encode(&id)),
         CallAction::Answer => host::call("answerCall", ""),
@@ -41,7 +41,7 @@ pub fn connect(handle: &Handle, cx: &App) {
     let app = cx.to_async();
     host::listen_value("callChoices", move |on| {
         let on = |name| get(&on, name).is_truthy();
-        let choices = CallChoices { numbers: on("numbers"), sharp: on("sharp") };
+        let choices = CallChoices { numbers: on("numbers"), sharp: Some(on("sharp")) };
         app.clone().update(|cx| set_call_choices(choices, cx));
     });
     host::call("tellChoices", "");
@@ -150,6 +150,8 @@ fn shown(state: &JsValue) -> Option<Call> {
         camera: (can || on("camera")).then(|| on("camera")),
         screen: (can && host::flag("canShareScreen") || on("screen")).then(|| on("screen")),
         speaker: get(state, "speaker").as_bool(),
+        // The page draws them, also over a picture.
+        numbers: None,
         seconds: get(state, "seconds").as_f64().unwrap_or_default() as u32,
     })
 }

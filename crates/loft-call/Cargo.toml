@@ -1,0 +1,40 @@
+[package]
+name = "loft-call"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# Not the workspace's: the names that keep FFmpeg out, and the Mac's question about the
+# microphone, need `unsafe`. Each place says so.
+[lints.rust]
+unsafe_code = "deny"
+
+[features]
+# A microphone and a speaker that only pretend.
+testing = []
+
+[dependencies]
+anyhow = "1"
+cpal = "0.18.2"
+futures-util = { version = "0.3", default-features = false }
+getrandom.workspace = true
+libwebrtc = "0.5.2"
+log = "0.4"
+loft-net.workspace = true
+# Jitter buffer for the relay. Without the default features it is a library only.
+neteq = { version = "1.0.4", default-features = false, features = ["ropus"] }
+# Opus for the relay. NetEq decodes with the same one.
+ropus = "0.12"
+rtrb = "0.4.1"
+serde_json.workspace = true
+# Echo, noise, gain and sample rates.
+sonora = "0.3.0"
+tokio = { workspace = true, features = ["macros", "rt", "time"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6"
+objc2 = "0.6"
+objc2-av-foundation = { version = "0.3", default-features = false, features = ["std", "AVCaptureDevice", "AVMediaFormat", "block2"] }
+
+[dev-dependencies]
+loft-call = { path = ".", features = ["testing"] }

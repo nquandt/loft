@@ -149,6 +149,11 @@ pub fn visit(loft: &mut Loft, scene: &str, window: &mut Window, cx: &mut Context
                     camera: (!calls).then_some(true),
                     screen: None,
                     seconds: 134,
+                    numbers: (!calls).then_some(crate::CallNumbers {
+                        trip: Some(38.),
+                        lost: Some(0.4),
+                        delay: Some(92.),
+                    }),
                 }),
                 cx,
             );

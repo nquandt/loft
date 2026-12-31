@@ -516,7 +516,7 @@ impl ConversationView {
         let live = mine.as_ref().is_some_and(|call| !call.over());
         let call = host.calls.clone().filter(|_| here && !busy).map(|act| {
             parts::icon_button("phone", "Call", theme, cx)
-                .on_click(move |_, _, _| act(CallAction::Start(id)))
+                .on_click(move |_, _, cx| act(CallAction::Start(id), cx))
         });
         let size = if touch { 42. } else { 32. };
         let buttons = mine.as_ref().map(|call| call.buttons(size, true, theme)).unwrap_or_default();

@@ -8,7 +8,7 @@ use gpui::{
 use loft_client::{ConversationId, Route};
 
 use crate::{
-    Call, CallAction, CallPhase, Host,
+    Call, CallAction, CallNumbers, CallPhase, Host,
     app::{Loft, Place},
     parts,
     theme::Theme,
@@ -26,6 +26,28 @@ impl Call {
 
     pub(crate) fn color(&self, theme: Theme) -> Hsla {
         if self.over() { theme.mid } else { theme.live }
+    }
+
+    /// How good the connection is, the most important first. As `describeNumbers` in `video.js`.
+    fn numbers(&self) -> Option<(&'static str, Vec<String>)> {
+        let numbers = self.numbers.filter(|_| self.phase == CallPhase::Talking)?;
+        let CallNumbers { trip, lost, delay } = numbers;
+        // More than this and people talk over each other, or miss words.
+        let worst = |it: Option<f64>, fair: f64, poor: f64| {
+            it.map_or(0, |it| usize::from(it > fair) + usize::from(it > poor))
+        };
+        let grade = worst(trip, 200., 400.).max(worst(delay, 250., 500.)).max(worst(lost, 2., 6.));
+        let word = if numbers == CallNumbers::default() {
+            "Measuring"
+        } else {
+            ["Good", "Fair", "Poor"][grade]
+        };
+        let lines = [
+            trip.map(|it| format!("There and back  {it:.0} ms")),
+            delay.map(|it| format!("Sound delay  about {it:.0} ms")),
+            lost.map(|it| format!("Sound lost  {it:.1} %")),
+        ];
+        Some((word, lines.into_iter().flatten().collect()))
     }
 
     pub(crate) fn status(&self) -> SharedString {
@@ -170,6 +192,35 @@ impl Loft {
     }
 }
 
+/// Under the header, over the messages. It takes no taps.
+pub(crate) fn numbers(wide: bool, theme: Theme, cx: &App) -> Option<Div> {
+    let (word, lines) = cx.global::<Host>().call.as_ref()?.numbers()?;
+    let color = match word {
+        "Good" => theme.live,
+        "Fair" => rgb(0xB7791F).into(),
+        "Poor" => red(),
+        _ => theme.mid,
+    };
+    Some(
+        div()
+            .debug_selector(|| "call numbers".into())
+            .absolute()
+            .top(px(136.))
+            .right(px(if wide { 18. } else { 12. }))
+            .px(px(10.))
+            .py(px(5.))
+            .rounded(px(11.))
+            .bg(theme.up)
+            .border_1()
+            .border_color(theme.line)
+            .text_size(px(12.))
+            .line_height(px(18.))
+            .text_color(theme.ink)
+            .child(div().font_weight(FontWeight::SEMIBOLD).text_color(color).child(word))
+            .children(lines),
+    )
+}
+
 fn red() -> Hsla {
     rgb(0xC9362C).into()
 }
@@ -211,7 +262,7 @@ fn button(label: &'static str, back: Hsla, action: CallAction) -> Stateful<Div> 
         .active(|d| d.opacity(0.7))
         .on_click(move |_, _, cx| {
             if let Some(act) = cx.global::<Host>().calls.clone() {
-                act(action);
+                act(action, cx);
             }
         })
 }

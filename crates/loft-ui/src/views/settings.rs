@@ -226,25 +226,27 @@ impl Loft {
                         .child(parts::small(title, theme.ink, cx))
                         .child(parts::small(note, theme.low, cx)),
                 )
-                .child(parts::button(label, Kind::Quiet, true, theme, cx, move |_, _, _| {
-                    act(action);
+                .child(parts::button(label, Kind::Quiet, true, theme, cx, move |_, _, cx| {
+                    act(action, cx);
                 }))
         };
-        let screen = if now.sharp {
-            choice(
-                "Shared screen: sharp",
-                "Best for small text. Moves less smoothly on a slow connection.",
-                "Make it smooth",
-                CallAction::Sharp(false),
-            )
-        } else {
-            choice(
-                "Shared screen: smooth",
-                "Best for anything that moves.",
-                "Make it sharp",
-                CallAction::Sharp(true),
-            )
-        };
+        let screen = now.sharp.map(|sharp| {
+            if sharp {
+                choice(
+                    "Shared screen: sharp",
+                    "Best for small text. Moves less smoothly on a slow connection.",
+                    "Make it smooth",
+                    CallAction::Sharp(false),
+                )
+            } else {
+                choice(
+                    "Shared screen: smooth",
+                    "Best for anything that moves.",
+                    "Make it sharp",
+                    CallAction::Sharp(true),
+                )
+            }
+        });
         let numbers = choice(
             "Connection details",
             "Delay, frames per second and quality, shown during a call.",
@@ -257,7 +259,7 @@ impl Loft {
                 .flex_col()
                 .gap(px(8.))
                 .child(parts::small("Calls", theme.low, cx).font_weight(FontWeight::MEDIUM))
-                .child(parts::card(theme).child(screen).child(numbers)),
+                .child(parts::card(theme).children(screen).child(numbers)),
         )
     }
 

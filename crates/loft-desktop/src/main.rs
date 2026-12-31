@@ -15,10 +15,12 @@ use gpui::{
 use loft_client::{Handle, Snapshot, Stage, channel};
 use loft_ui::{Assets, Host};
 
+mod calls;
 mod client;
 mod files;
 #[cfg(feature = "shots")]
 mod shots;
+mod talk;
 mod update;
 
 actions!(loft, [Quit]);
@@ -89,14 +91,25 @@ fn main() {
                 Some(scene) => (loft_ui::testing::start(scene, cx), None),
                 _ => real(data, relay, cx),
             };
+            let talking = folder.as_ref().and_then(|folder| talk::start(&handle, folder, cx));
             let updating = folder.and_then(|folder| update::start(&folder, cx));
             let files = Rc::new(files::Disk::default());
             let update = updating.clone().map(|updating| {
                 Rc::new(move |action, cx: &mut App| updating.act(action, cx)) as Rc<_>
             });
-            let host = Host { files: Some(files.clone()), update, ..host() };
+            let calls = talking.clone();
+            let host = Host {
+                files: Some(files.clone()),
+                update,
+                call_choices: talking.as_ref().map(|it| it.choices()).unwrap_or_default(),
+                calls: calls.map(|it| Rc::new(move |action, cx: &mut App| it.act(action, cx)) as _),
+                ..host()
+            };
             loft_ui::open(handle, host, options, cx, move |loft, window, cx| {
                 files.connect(loft.clone(), window.window_handle());
+                if let Some(talking) = talking {
+                    talking.connect(window.window_handle());
+                }
                 if let Some(updating) = updating {
                     updating.connect(&loft, cx);
                 }

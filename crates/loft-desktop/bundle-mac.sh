@@ -40,6 +40,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
   <key>CFBundleVersion</key><string>1</string>
   <key>LSMinimumSystemVersion</key><string>12.0</string>
   <key>NSHighResolutionCapable</key><true/>
+  <key>NSMicrophoneUsageDescription</key><string>Your friends hear you when you call each other.</string>
   <key>NSLocalNetworkUsageDescription</key><string>loft connects directly to your other devices and friends on the same network.</string>
 </dict></plist>
 PLIST

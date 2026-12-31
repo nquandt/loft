@@ -43,9 +43,6 @@ jobs:
           crates/loft-desktop/bundle-mac.sh
           mkdir out && mv target/mac/*.tar.gz out/
       - if: runner.os == 'Windows'
-        env:
-          # Without the C runtime that some PCs lack.
-          RUSTFLAGS: -C target-feature=+crt-static
         run: |
           cargo build --locked --release -p loft-desktop --no-default-features
           mkdir out && tar -czf "out/loft-$TARGET.tar.gz" -C target/release loft.exe

@@ -346,8 +346,12 @@ impl Loft {
         }
     }
 
-    /// A restart now would lose nothing: no draft, no secret on the screen, nothing half done.
+    /// A restart now would lose nothing: no call, no draft, no secret on the screen, nothing half
+    /// done.
     pub fn may_restart(&self, cx: &App) -> bool {
+        if cx.global::<Host>().call.as_ref().is_some_and(|call| !call.over()) {
+            return false;
+        }
         let calm = match self.place {
             Place::Home | Place::Conversation(_) | Place::Settings => true,
             Place::New
@@ -788,6 +792,7 @@ impl Render for Loft {
                     .children(offline)
                     .child(screen)
                     .children(call)
+                    .children(crate::views::call::numbers(wide, theme, cx))
                     .children(over),
             )
             .children(self.viewer.as_ref().map(|(viewer, ..)| viewer.clone()))

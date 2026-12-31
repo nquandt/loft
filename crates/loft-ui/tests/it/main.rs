@@ -401,7 +401,8 @@ fn calls_and_answers(cx: &mut TestAppContext) {
     let done: Rc<RefCell<Vec<CallAction>>> = Rc::default();
     let log = done.clone();
     kim.cx.update(|_, cx| {
-        cx.global_mut::<Host>().calls = Some(Rc::new(move |action| log.borrow_mut().push(action)));
+        cx.global_mut::<Host>().calls =
+            Some(Rc::new(move |action, _| log.borrow_mut().push(action)));
     });
     kim.settle();
     kim.tap("Call");
@@ -418,6 +419,7 @@ fn calls_and_answers(cx: &mut TestAppContext) {
             camera: Some(muted),
             screen: Some(!muted),
             seconds: 61,
+            numbers: None,
         };
         kim.cx.update(|_, cx| loft_ui::set_call(Some(call), cx));
         kim.settle();
@@ -426,7 +428,9 @@ fn calls_and_answers(cx: &mut TestAppContext) {
     kim.sees_no("Call");
     kim.tap("Answer");
     kim.tap("Decline");
+    assert!(!kim.cx.update(|_, cx| kim.loft.read(cx).may_restart(cx)), "an update waits");
     show(&mut kim, CallPhase::Talking, false);
+    kim.sees_no("call numbers");
     kim.tap("Mute");
     kim.tap("Turn the camera on");
     kim.tap("Stop sharing the screen");
@@ -715,13 +719,18 @@ fn calls_have_choices(cx: &mut TestAppContext) {
     let done: Rc<RefCell<Vec<CallAction>>> = Rc::default();
     let log = done.clone();
     kim.cx.update(|_, cx| {
-        cx.global_mut::<Host>().calls = Some(Rc::new(move |action| log.borrow_mut().push(action)));
+        cx.global_mut::<Host>().calls =
+            Some(Rc::new(move |action, _| log.borrow_mut().push(action)));
     });
     kim.settle();
     kim.tap("Show");
+    kim.sees_no("Make it sharp");
+    let choices = loft_ui::CallChoices { numbers: false, sharp: Some(false) };
+    kim.cx.update(|_, cx| loft_ui::set_call_choices(choices, cx));
+    kim.settle();
     kim.tap("Make it sharp");
     for (numbers, name) in [(true, "Hide"), (false, "Make it smooth")] {
-        let choices = loft_ui::CallChoices { numbers, sharp: !numbers };
+        let choices = loft_ui::CallChoices { numbers, sharp: Some(!numbers) };
         kim.cx.update(|_, cx| loft_ui::set_call_choices(choices, cx));
         kim.settle();
         kim.tap(name);
