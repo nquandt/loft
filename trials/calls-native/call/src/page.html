@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width" />
+<title>Native calls trial</title>
+<style>
+  body { font: 16px/1.5 system-ui; max-width: 60rem; margin: 2rem auto; padding: 0 1rem; }
+  button { font: inherit; padding: 0.4rem 0.9rem; margin: 0.15rem; }
+  video { width: 100%; background: #000; }
+  pre { white-space: pre-wrap; }
+</style>
+<h1>Native calls trial</h1>
+<p><b>This page</b>
+  <button data-page="start">Call</button><button data-page="answer">Answer</button>
+  <button data-page="mute" data-toggle>Mute</button><button data-page="camera" data-toggle>Camera</button>
+  <button data-page="screen" data-toggle>Screen</button><button data-page="hangUp">Hang up</button></p>
+<p><b>The native program</b>
+  <button data-native="ring">Call</button><button data-native="answer">Answer</button>
+  <button data-native="mute" data-toggle>Mute</button><button data-native="camera" data-toggle>Camera (test picture)</button>
+  <button data-native="screen" data-toggle>Screen</button><button data-native="hangUp">Hang up</button></p>
+<pre id="state">idle</pre>
+<pre id="numbers"></pre>
+<video id="theirs" muted playsinline autoplay></video>
+<script type="module">
+  import { createCall } from '/web/call.js';
+  import { describeNumbers } from '/web/video.js';
+
+  const query = new URLSearchParams(location.search);
+  const socket = new WebSocket(`ws://${location.host}/ws`);
+  socket.binaryType = 'arraybuffer';
+  const page = (window.page = { states: [], signals: [], state: { phase: 'idle' } });
+  // Tests replace this with a test tone before the first call.
+  page.microphone = undefined;
+  const call = (page.call = createCall({
+    send(message) {
+      page.signals.push(['page', message.kind]);
+      socket.send(JSON.stringify(message));
+    },
+    sendFrame: (bytes) => socket.send(bytes),
+    onState(state) {
+      page.state = state;
+      page.states.push(state.phase);
+      document.querySelector('#state').textContent = JSON.stringify(state, null, 1);
+      const { theirs } = call?.pictures() ?? {};
+      const video = document.querySelector('#theirs');
+      const stream = state.theirs === 'none' ? null : theirs;
+      if (video.srcObject !== stream) {
+        video.srcObject = stream;
+        if (stream) video.play().catch(console.warn);
+      }
+    },
+    onTrouble: (text) => alert(text),
+    relayOnly: query.has('relay'),
+    microphone: query.has('test') ? () => page.microphone() : undefined,
+  }));
+  socket.onmessage = ({ data }) => {
+    if (typeof data !== 'string') return call.frame(new Uint8Array(data));
+    const message = JSON.parse(data);
+    page.signals.push(['native', message.kind]);
+    call.signal(message);
+  };
+  page.native = (what, on = false) => fetch(`/do?what=${what}&on=${on}`, { method: 'POST' });
+  page.look = async () => (await fetch('/look')).json();
+  page.ready = new Promise((done) => (socket.onopen = done));
+
+  document.addEventListener('click', ({ target }) => {
+    const { page: here, native } = target.dataset;
+    if (!here && !native) return;
+    const on = 'toggle' in target.dataset ? target.getAttribute('aria-pressed') !== 'true' : undefined;
+    if (on !== undefined) target.setAttribute('aria-pressed', on);
+    if (native) page.native(native, on ?? false);
+    else call[here](here === 'start' ? 'the native program' : on);
+  });
+  setInterval(async () => {
+    if (query.has('test')) return;
+    const numbers = await call.numbers();
+    document.querySelector('#numbers').textContent = numbers ? describeNumbers(numbers).long : '';
+  }, 1000);
+</script>

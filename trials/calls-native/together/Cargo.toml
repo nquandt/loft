@@ -1,0 +1,21 @@
+[package]
+name = "together"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow = "1"
+call = { path = "../call" }
+gpui = { git = "https://github.com/zed-industries/gpui", rev = "8033604e6b36262fd4548998ff5d0091d824ff37", default-features = false }
+gpui_platform = { git = "https://github.com/zed-industries/gpui", rev = "8033604e6b36262fd4548998ff5d0091d824ff37", default-features = false, features = ["font-kit", "runtime_shaders"] }
+iroh = { version = "=1.7.0", default-features = false, features = ["tls-ring"] }
+libwebrtc = "0.5.2"
+str0m = { version = "=0.26.0", default-features = false }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+str0m = { version = "=0.26.0", default-features = false, features = ["apple-crypto"] }
+
+[target.'cfg(windows)'.dependencies]
+str0m = { version = "=0.26.0", default-features = false, features = ["wincrypto"] }

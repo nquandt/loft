@@ -1,0 +1,59 @@
+# Does libWebRTC build, link and connect beside GPUI and iroh, without FFmpeg? Only for this branch.
+name: Calls trial
+on:
+  push:
+    branches: [desktop-calls]
+    paths: ["trials/**", ".github/workflows/calls-trial.yml"]
+permissions:
+  contents: read
+concurrency:
+  group: calls-trial
+  cancel-in-progress: true
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_TERM_COLOR: always
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.system }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: "Windows, C runtime inside", system: windows-2025, flags: "-C target-feature=+crt-static" }
+          - { name: "Windows, C runtime of the system", system: windows-2025, flags: "" }
+          - { name: Linux 22.04, system: ubuntu-22.04, flags: "" }
+          - { name: Linux 24.04, system: ubuntu-24.04, flags: "" }
+    defaults:
+      run: { shell: bash, working-directory: trials/calls-native }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - if: runner.os == 'Linux'
+        run: |
+          ../../.github/linux-packages.sh
+          curl -fsSLo "$RUNNER_TEMP/llvm.sh" https://apt.llvm.org/llvm.sh
+          sudo bash "$RUNNER_TEMP/llvm.sh" 21
+          sudo apt-get install -y -qq --no-install-recommends libglib2.0-dev libasound2-dev libdrm-dev libgbm-dev \
+            libx11-dev libxfixes-dev libxdamage-dev libxrandr-dev libxcomposite-dev libxext-dev
+          printf 'CC=clang-21\nCXX=clang++-21\n' >> "$GITHUB_ENV"
+      - if: matrix.flags != ''
+        run: echo "RUSTFLAGS=${{ matrix.flags }}" >> "$GITHUB_ENV"
+      - run: cargo build --locked --release --workspace --bins
+      - run: cargo test --locked --release --workspace
+        if: ${{ !cancelled() }}
+      - name: No FFmpeg and no OpenH264 inside
+        if: ${{ !cancelled() }}
+        run: |
+          for program in target/release/{call,together}; do
+            test -f "$program" || program=$program.exe
+            ls -l "$program"
+            for word in Lavc libavcodec FFmpeg OpenH264 WelsEnc; do echo "$word: $(grep -a -c "$word" "$program" || true)"; done
+          done
+      - name: What it can send and receive
+        if: ${{ !cancelled() }}
+        run: target/release/call codecs
+      - name: iroh, str0m and libWebRTC connect in one program
+        if: ${{ !cancelled() }}
+        run: target/release/together

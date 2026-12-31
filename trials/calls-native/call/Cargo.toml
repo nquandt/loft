@@ -1,0 +1,24 @@
+[package]
+name = "call"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "call"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio", "ws"] }
+cpal = "0.18.2"
+futures-util = { version = "0.3", default-features = false }
+libwebrtc = "0.5.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "net"] }
+# Opus and a jitter buffer for the relay. Its echo canceller is off here: libWebRTC has one.
+voice-engine = { path = "../../voice-native/engine", features = ["testing"] }
+
+[dev-dependencies]
+hound = "3"

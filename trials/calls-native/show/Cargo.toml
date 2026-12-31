@@ -1,0 +1,20 @@
+[package]
+name = "show"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow = "1"
+call = { path = "../call" }
+gpui = { git = "https://github.com/zed-industries/gpui", rev = "8033604e6b36262fd4548998ff5d0091d824ff37", default-features = false, features = ["test-support"] }
+gpui_platform = { git = "https://github.com/zed-industries/gpui", rev = "8033604e6b36262fd4548998ff5d0091d824ff37", default-features = false, features = ["font-kit", "runtime_shaders", "test-support"] }
+libwebrtc = "0.5.2"
+tokio = { version = "1", features = ["rt-multi-thread", "sync"] }
+
+[lints.clippy]
+precedence = "allow"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-core-foundation = "0.3"
+objc2-core-video = "0.3"

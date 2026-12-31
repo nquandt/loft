@@ -1,0 +1,57 @@
+//! The prebuilt libwebrtc has FFmpeg inside (LGPL), for H.264 in software. These empty functions
+//! take the place of the ones that its H.264 decoder calls, so the linker leaves FFmpeg out.
+//! The bindings then find no such decoder and do not offer one. On a Mac, H.264 stays: the
+//! system decodes and encodes it. OpenH264, the encoder in software, goes the same way: Cisco pays
+//! the patent fees only for its own finished file, not for a copy inside another program.
+
+use std::ffi::{c_int, c_void};
+
+macro_rules! nothing {
+    ($($name:ident)*) => {$(
+        // SAFETY: FFmpeg is not linked, so the name exists only once. Callers read a null pointer.
+        #[unsafe(no_mangle)]
+        extern "C" fn $name() -> *mut c_void {
+            std::ptr::null_mut()
+        }
+    )*};
+}
+
+macro_rules! fails {
+    ($($name:ident)*) => {$(
+        // SAFETY: as above. Callers read a negative number as an error.
+        #[unsafe(no_mangle)]
+        extern "C" fn $name() -> c_int {
+            -1
+        }
+    )*};
+}
+
+nothing! {
+    av_buffer_create av_buffer_get_opaque av_frame_alloc av_frame_free av_frame_unref
+    av_packet_alloc av_packet_free avcodec_align_dimensions avcodec_find_decoder
+    WelsDestroySVCEncoder
+}
+fails! { av_image_check_size avcodec_open2 avcodec_receive_frame avcodec_send_packet WelsCreateSVCEncoder }
+
+/// Far more than the real one has. The decoder writes its settings here before it looks for a
+/// codec and finds none.
+type Settings = [u64; 4096];
+
+// SAFETY: as above.
+#[unsafe(no_mangle)]
+extern "C" fn avcodec_alloc_context3() -> *mut Settings {
+    Box::into_raw(Box::new([0; 4096]))
+}
+
+/// # Safety
+/// `settings` points to null or to a result of `avcodec_alloc_context3`.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn avcodec_free_context(settings: *mut *mut Settings) {
+    // SAFETY: the caller promises it, and the null pointer that stays prevents a second time.
+    unsafe {
+        if !(*settings).is_null() {
+            drop(Box::from_raw(*settings));
+            *settings = std::ptr::null_mut();
+        }
+    }
+}
