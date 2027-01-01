@@ -1,4 +1,4 @@
-//! Voice calls of a program without a browser, with libWebRTC. It speaks the protocol of
+//! Calls of a program without a browser, with libWebRTC. It speaks the protocol of
 //! `crates/loft-web/web/call.js`, so it calls browsers and other programs alike.
 //!
 //! It runs on a thread of its own. The program brings what the other side says ([`Heard`]) and
@@ -8,13 +8,15 @@ mod call;
 #[allow(unsafe_code)]
 mod no_ffmpeg;
 mod permission;
+mod picture;
 mod sound;
 
-use std::{io, thread};
+use std::{io, sync::Arc, thread};
 
 use loft_net::{CallId, CallSignal};
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 
+pub use picture::Picture;
 #[cfg(feature = "testing")]
 pub use sound::testing;
 pub use sound::{Devices, Ends, Microphone, SoundCard, Speaker, Stream};
@@ -83,8 +85,17 @@ pub struct State {
     /// The microphone is gone for a while.
     pub paused: bool,
     pub they_are_muted: bool,
+    pub they_show: Shows,
     pub seconds: u32,
     pub numbers: Option<Numbers>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Shows {
+    #[default]
+    Nothing,
+    Camera,
+    Screen,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -107,24 +118,39 @@ pub struct Numbers {
     pub lost: Option<f64>,
     /// From their microphone to this speaker, in ms, about.
     pub delay: Option<f64>,
+    /// Of their picture, while there is one.
+    pub picture: Option<PictureNumbers>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct PictureNumbers {
+    pub size: (u32, u32),
+    /// A second.
+    pub frames: f64,
+    /// In bits a second.
+    pub rate: f64,
+    pub lost: Option<f64>,
+    pub delay: Option<f64>,
 }
 
 /// Dropping it ends the call and the thread.
 pub struct Calls(UnboundedSender<call::Input>);
 
 impl Calls {
-    /// Both functions run on the thread of the calls, so they must not wait. `show` gets each
-    /// change, and `None` while there is no call.
+    /// The functions run on the thread of the calls, so they must not wait. `show` gets each
+    /// change, and `None` while there is no call. `see` gets each picture of the other side.
     pub fn start(
         options: Options,
         say: impl Fn(Say) + Send + 'static,
         show: impl Fn(Option<State>) + Send + 'static,
+        see: impl Fn(Picture) + Send + Sync + 'static,
     ) -> io::Result<Self> {
         let runtime = tokio::runtime::Builder::new_current_thread().enable_time().build()?;
         let (send, receive) = unbounded_channel();
         let inputs = send.downgrade();
         thread::Builder::new().name("calls".into()).spawn(move || {
-            runtime.block_on(call::run(options, inputs, receive, Box::new(say), Box::new(show)));
+            let (say, show, see) = (Box::new(say), Box::new(show), Arc::new(see));
+            runtime.block_on(call::run(options, inputs, receive, say, show, see));
         })?;
         Ok(Self(send))
     }

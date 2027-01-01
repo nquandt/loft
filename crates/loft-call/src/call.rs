@@ -14,7 +14,8 @@ use libwebrtc::{
         IceServer, PeerConnectionFactory, RtcConfiguration, native::PeerConnectionFactoryExt,
     },
     session_description::{SdpType, SessionDescription},
-    stats::{IceCandidatePairState, RtcStats},
+    stats::{IceCandidatePairState, InboundRtpStats, RtcStats},
+    video_source::{VideoResolution, native::NativeVideoSource},
 };
 use loft_net::{CallId, CallSignal};
 use serde_json::{Value, json};
@@ -24,7 +25,9 @@ use tokio::{
 };
 
 use crate::{
-    Action, Heard, Numbers, Options, Peer, Phase, Say, State, no_ffmpeg, permission,
+    Action, Heard, Numbers, Options, Peer, Phase, PictureNumbers, Say, Shows, State, no_ffmpeg,
+    permission,
+    picture::{See, Watch},
     sound::{Bell, Voice},
 };
 
@@ -82,6 +85,12 @@ struct Now {
     muted: bool,
     paused: bool,
     peer_mic: bool,
+    they_show: Shows,
+    /// The other side knows that this one can do pictures.
+    told: bool,
+    /// The line for pictures of both sides. It stays, and they come and go without an offer.
+    video: Option<NativeVideoSource>,
+    watch: Option<Watch>,
     since: Instant,
     talks: Option<Instant>,
     /// The last time that this side heard anything of the other one.
@@ -100,6 +109,7 @@ struct Now {
     relay_missing: u64,
     numbers: Numbers,
     counted: Counted,
+    counted_video: Option<(Instant, Seen)>,
     ping: Option<(u32, Instant)>,
     relay_trip: Option<f64>,
 }
@@ -113,11 +123,21 @@ struct Counted {
     played: u64,
 }
 
+/// The same for pictures.
+#[derive(Clone, Copy, Default)]
+struct Seen {
+    stream: Counted,
+    size: (u32, u32),
+    frames: u64,
+    bytes: u64,
+}
+
 struct Call {
     options: Options,
     inputs: WeakUnboundedSender<Input>,
     say: Box<dyn Fn(Say) + Send>,
     show: Box<dyn Fn(Option<State>) + Send>,
+    see: See,
     factory: Option<PeerConnectionFactory>,
     now: Option<Now>,
     bell: Option<Bell>,
@@ -137,12 +157,14 @@ pub(crate) async fn run(
     mut receive: UnboundedReceiver<Input>,
     say: Box<dyn Fn(Say) + Send>,
     show: Box<dyn Fn(Option<State>) + Send>,
+    see: See,
 ) {
     let mut call = Call {
         options,
         inputs,
         say,
         show,
+        see,
         factory: None,
         now: None,
         bell: None,
@@ -202,6 +224,10 @@ impl Call {
             muted: false,
             paused: false,
             peer_mic: true,
+            they_show: Shows::Nothing,
+            told: false,
+            video: None,
+            watch: None,
             since: time,
             talks: None,
             heard: time,
@@ -218,6 +244,7 @@ impl Call {
             relay_missing: 0,
             numbers: Numbers::default(),
             counted: Counted::default(),
+            counted_video: None,
             ping: None,
             relay_trip: None,
         });
@@ -287,7 +314,9 @@ impl Call {
                             voice.hear(track);
                         }
                     }
-                    Rtc::Track(MediaStreamTrack::Video(_)) => {}
+                    Rtc::Track(MediaStreamTrack::Video(track)) => {
+                        now.watch = Some(Watch::start(track, self.see.clone()));
+                    }
                 }
                 Ok(())
             }
@@ -456,6 +485,19 @@ impl Call {
         Ok(())
     }
 
+    /// A browser shows pictures only if the line goes both ways, so this side adds a track too. It
+    /// carries nothing yet.
+    fn add_video(&mut self) -> Result<()> {
+        let Some(now) = self.now.as_mut().filter(|now| now.video.is_none()) else { return Ok(()) };
+        let (Some(pc), Some(factory)) = (&now.pc, &self.factory) else { return Ok(()) };
+        // Another kind of source sends black pictures until the first real one.
+        let source = NativeVideoSource::new_encoded(VideoResolution { width: 1280, height: 720 });
+        let track = factory.create_video_track("picture", source.clone());
+        pc.add_track(track.into(), &["loft"]).context("add the pictures")?;
+        now.video = Some(source);
+        Ok(())
+    }
+
     async fn offer(&mut self) -> Result<()> {
         let Some(now) = &mut self.now else { return Ok(()) };
         let Some(pc) = &now.pc else { return Ok(()) };
@@ -515,8 +557,20 @@ impl Call {
                 }
                 _ => now.waiting.push(json),
             },
-            // No answer to it means that this side shows and sees no pictures yet.
-            CallSignal::Picture(_) | CallSignal::Ring => {}
+            CallSignal::Picture(shows) => {
+                now.they_show = match shows.as_str() {
+                    "camera" => Shows::Camera,
+                    "screen" => Shows::Screen,
+                    _ => Shows::Nothing,
+                };
+                now.told = true;
+                // An older loft never says this, and would take a second line for another voice.
+                if now.offers && now.video.is_none() {
+                    self.add_video()?;
+                    self.offer().await?;
+                }
+            }
+            CallSignal::Ring => {}
         }
         Ok(())
     }
@@ -533,17 +587,30 @@ impl Call {
         let Some(Now { offers: false, pc: Some(pc), .. }) = &self.now else { return Ok(()) };
         let pc = pc.clone();
         self.set_remote(SdpType::Offer, &sdp).await?;
+        if sdp.lines().any(|line| line.starts_with("m=video ")) {
+            self.add_video()?;
+        }
         let answer = pc.create_answer(AnswerOptions::default()).await.context("make an answer")?;
         let sdp = answer.to_string();
         pc.set_local_description(answer).await.context("take my answer")?;
         self.say(CallSignal::Answer(sdp));
+        if let Some(now) = self.now.as_mut().filter(|now| !now.told) {
+            now.told = true;
+            self.say(CallSignal::Picture("none".into()));
+        }
         Ok(())
     }
 
     async fn set_remote(&mut self, kind: SdpType, sdp: &str) -> Result<()> {
         let Some(now) = &mut self.now else { return Ok(()) };
         let Some(pc) = &now.pc else { return Ok(()) };
-        let description = SessionDescription::parse(sdp, kind).context("read a description")?;
+        // A later description has the addresses inside, and the same rules are for them.
+        let fits = |line: &&str| match line.strip_prefix("a=candidate:") {
+            Some(it) => !self.options.relay_only && !is_name(it),
+            None => true,
+        };
+        let sdp: String = sdp.lines().filter(fits).flat_map(|line| [line, "\r\n"]).collect();
+        let description = SessionDescription::parse(&sdp, kind).context("read a description")?;
         pc.set_remote_description(description).await.context("take a description")?;
         for candidate in std::mem::take(&mut now.waiting) {
             if !self.options.relay_only {
@@ -693,8 +760,27 @@ impl Call {
                     seen.came.saturating_sub(before.came) as f64,
                 ),
                 delay: trip.filter(|_| played > 0).map(|trip| trip / 2.0 + waited),
+                picture: None,
             };
             now.counted = seen;
+            let time = Instant::now();
+            let picture = picture_in(&stats).filter(|_| now.they_show != Shows::Nothing);
+            if let (Some(seen), Some((at, before))) = (picture, now.counted_video) {
+                let seconds = time.duration_since(at).as_secs_f64();
+                let shown = seen.stream.played.saturating_sub(before.stream.played);
+                let waited = 1000.0 * (seen.stream.waited - before.stream.waited) / shown as f64;
+                now.numbers.picture = Some(PictureNumbers {
+                    size: seen.size,
+                    frames: seen.frames.saturating_sub(before.frames) as f64 / seconds,
+                    rate: seen.bytes.saturating_sub(before.bytes) as f64 * 8.0 / seconds,
+                    lost: share(
+                        (seen.stream.lost - before.stream.lost).max(0) as f64,
+                        seen.stream.came.saturating_sub(before.stream.came) as f64,
+                    ),
+                    delay: trip.filter(|_| shown > 0).map(|trip| trip / 2.0 + waited),
+                });
+            }
+            now.counted_video = picture.map(|seen| (time, seen));
         } else {
             let (came, missing) = (now.relay_came, now.relay_missing as i64);
             let buffered = now.voice.as_ref().map(|it| f64::from(it.buffered_ms()));
@@ -705,6 +791,7 @@ impl Call {
                     came.saturating_sub(before.came) as f64,
                 ),
                 delay: now.relay_trip.zip(buffered).map(|(trip, waits)| trip / 2.0 + waits),
+                picture: None,
             };
             now.counted = Counted { came, lost: missing, ..before };
             // The answer comes over the same relay. An older loft gives none.
@@ -748,18 +835,22 @@ fn state(now: &Now, numbers: bool) -> State {
         muted: now.muted,
         paused: now.paused,
         they_are_muted: !now.peer_mic,
+        they_show: if talking { now.they_show } else { Shows::Nothing },
         seconds: now.talks.map_or(0, |since| since.elapsed().as_secs() as u32),
         numbers: (numbers && talking).then_some(now.numbers),
     }
 }
 
+/// A page that may not use the microphone hides its address behind a name. To look one up can make a
+/// Mac ask about the local network, and this side's own addresses are enough.
+fn is_name(candidate: &str) -> bool {
+    candidate.split(' ').nth(4).is_some_and(|address| address.ends_with(".local"))
+}
+
 async fn add_candidate(pc: &PeerConnection, json: &str) {
     let candidate: Value = serde_json::from_str(json).unwrap_or_default();
     let line = candidate["candidate"].as_str().unwrap_or_default();
-    // A page that may not use the microphone hides its address behind a name. To look one up can
-    // make a Mac ask about the local network, and this side's own addresses are enough.
-    let is_name = line.split(' ').nth(4).is_some_and(|address| address.ends_with(".local"));
-    if line.is_empty() || is_name {
+    if line.is_empty() || is_name(line) {
         return;
     }
     let mid = candidate["sdpMid"].as_str().unwrap_or_default();
@@ -791,13 +882,30 @@ fn recent(time: Option<Instant>) -> bool {
 }
 
 fn sound_in(stats: &[RtcStats]) -> Option<Counted> {
+    inbound(stats, "audio").map(counted)
+}
+
+fn picture_in(stats: &[RtcStats]) -> Option<Seen> {
+    inbound(stats, "video").map(|it| Seen {
+        stream: counted(it),
+        size: (it.inbound.frame_width, it.inbound.frame_height),
+        frames: it.inbound.frames_decoded.into(),
+        bytes: it.inbound.bytes_received,
+    })
+}
+
+fn inbound<'a>(stats: &'a [RtcStats], kind: &str) -> Option<&'a InboundRtpStats> {
     stats.iter().find_map(|it| match it {
-        RtcStats::InboundRtp(it) if it.stream.kind == "audio" => Some(Counted {
-            came: it.received.packets_received,
-            lost: it.received.packets_lost,
-            waited: it.inbound.jitter_buffer_delay,
-            played: it.inbound.jitter_buffer_emitted_count,
-        }),
+        RtcStats::InboundRtp(it) if it.stream.kind == kind => Some(it),
         _ => None,
     })
+}
+
+fn counted(it: &InboundRtpStats) -> Counted {
+    Counted {
+        came: it.received.packets_received,
+        lost: it.received.packets_lost,
+        waited: it.inbound.jitter_buffer_delay,
+        played: it.inbound.jitter_buffer_emitted_count,
+    }
 }

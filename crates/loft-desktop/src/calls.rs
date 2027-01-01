@@ -1,14 +1,16 @@
 //! Joins the calls with the client, which carries what both sides say. The driver of the tests
 //! uses this file too, so nothing here knows the interface.
 
-use loft_call::{Calls, Heard, Options, Say, State};
+use loft_call::{Calls, Heard, Options, Picture, Say, State};
 use loft_client::{CallEvent, Command, ConversationId, Handle};
 
-/// The other person's name in the calls is their conversation. `show` runs on another thread.
+/// The other person's name in the calls is their conversation. `show` and `see` run on another
+/// thread.
 pub fn start(
     handle: &Handle,
     options: Options,
     show: impl Fn(Option<State>) + Send + 'static,
+    see: impl Fn(Picture) + Send + Sync + 'static,
 ) -> std::io::Result<Calls> {
     let to = handle.clone();
     let say = move |say| {
@@ -18,7 +20,7 @@ pub fn start(
             Say::Voice(frame) => Command::Voice(frame),
         });
     };
-    Calls::start(options, say, show)
+    Calls::start(options, say, show, see)
 }
 
 pub fn heard(event: CallEvent) -> Heard {

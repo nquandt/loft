@@ -82,6 +82,7 @@ fn side(
             });
         },
         move |state| *shown.lock().unwrap() = state,
+        |_| {},
     )
     .unwrap();
     Side { calls: Arc::new(calls), state, said, ear }

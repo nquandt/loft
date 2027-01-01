@@ -27,9 +27,14 @@ pub struct Talking {
 pub fn start(handle: &Handle, folder: &Path, cx: &mut App) -> Option<Rc<Talking>> {
     let mut events = handle.take_calls()?;
     let (show, mut shown) = mpsc::unbounded_channel();
-    let calls = calls::start(handle, Options::default(), move |state| {
-        show.send(state).ok();
-    });
+    let calls = calls::start(
+        handle,
+        Options::default(),
+        move |state| {
+            show.send(state).ok();
+        },
+        |_| {},
+    );
     let calls = calls.inspect_err(|error| log::error!("no calls: {error}")).ok()?;
     let numbers = folder.join("call-numbers");
     calls.act(Action::Numbers(numbers.exists()));

@@ -63,7 +63,7 @@ fn pretend_to_call(handle: &Handle, runtime: &tokio::runtime::Runtime) -> Arc<Ca
         stun: vec![],
         relay_only: std::env::var_os("RELAY_ONLY").is_some(),
     };
-    let calls = calls::start(handle, options, |state| eprintln!("call: {state:?}"));
+    let calls = calls::start(handle, options, |state| eprintln!("call: {state:?}"), saw);
     let calls = Arc::new(calls.expect("the calls start"));
     calls.act(Action::Numbers(true));
     let mut events = handle.take_calls().expect("nobody else takes them");
@@ -90,6 +90,15 @@ fn pretend_to_call(handle: &Handle, runtime: &tokio::runtime::Runtime) -> Arc<Ca
         }
     });
     calls
+}
+
+/// The color in the middle of each picture, as `picture: WIDTHxHEIGHT RRGGBB`.
+fn saw(picture: loft_call::Picture) {
+    let (width, height) = picture.size();
+    let middle = (height as usize / 2 * width as usize + width as usize / 2) * 4;
+    if let [blue, green, red, _] = picture.to_bgra()[middle..middle + 4] {
+        eprintln!("picture: {width}x{height} {red:02x}{green:02x}{blue:02x}");
+    }
 }
 
 fn call_action(handle: &Handle, order: &str, rest: &str) -> Option<Action> {
