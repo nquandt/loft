@@ -182,7 +182,8 @@ fn a_muted_side_is_silent_and_says_so() {
     talk(&a, &b);
     a.act(Action::Mute(true));
     until("the word", || b.state().unwrap().they_are_muted);
-    until("silence", || !b.hears());
+    // What was said before is still on its way. A gap in the tone is no sign that it has arrived.
+    thread::sleep(Duration::from_secs(1));
     let start = Instant::now();
     while start.elapsed() < Duration::from_millis(1500) {
         assert!(!b.hears());
