@@ -42,9 +42,11 @@ const LIMITS = {
 };
 // How a shared screen goes out. In full size a sharp screen gave 8 pictures a second at 2.5 Mbit/s,
 // and 1 at 1 Mbit/s. With this many pixels and a codec made for screens it was 30, and 20 to 30.
+// At the limit of its rate each picture waits for the one before: 60 a second came 55 ms late with
+// 5 Mbit/s. A slow connection or computer lowers all this by itself.
 const SCREEN = {
-  smooth: { pixels: 1920 * 1080, rate: 5_000_000 },
-  sharp: { pixels: 2560 * 1600, rate: 8_000_000 },
+  smooth: { pixels: 1920 * 1080, rate: 12_000_000, frames: 60 },
+  sharp: { pixels: 2560 * 1600, rate: 12_000_000, frames: 30 },
 };
 const SCREEN_CODECS = ['video/av1', 'video/vp9'];
 const TICK = 100;
@@ -294,7 +296,7 @@ export function createCall({ send, sendFrame, onState = () => {}, onTrouble = ()
       const { sender } = call.video, how = sender.getParameters();
       const codec = screen && SCREEN_CODECS.map((name) => how.codecs?.find((it) => it.mimeType.toLowerCase() === name)).find(Boolean);
       for (const it of how.encodings ?? []) {
-        Object.assign(it, { maxBitrate: screen ? wanted.rate : 2_500_000, scaleResolutionDownBy: shrink });
+        Object.assign(it, { maxBitrate: screen ? wanted.rate : 4_000_000, maxFramerate: screen ? wanted.frames : 60, scaleResolutionDownBy: shrink });
         if (codec && withCodec) it.codec = codec; else delete it.codec;
       }
       await sender.setParameters(how);
@@ -629,13 +631,15 @@ function openMicrophone() {
 }
 
 function openCamera(front) {
+  // More would empty the battery of a phone.
+  const most = matchMedia('(pointer: coarse)').matches ? 30 : 60;
   return navigator.mediaDevices.getUserMedia({
-    video: { facingMode: front ? 'user' : 'environment', width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30, max: 30 } },
+    video: { facingMode: front ? 'user' : 'environment', width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: most, max: most } },
   });
 }
 
 function openScreen() {
-  return navigator.mediaDevices.getDisplayMedia({ video: { frameRate: { max: 30 } }, audio: false });
+  return navigator.mediaDevices.getDisplayMedia({ video: { frameRate: { ideal: 60, max: 60 } }, audio: false });
 }
 
 /** Enough of the call id to drop frames of an earlier call. */
