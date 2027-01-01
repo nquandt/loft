@@ -360,7 +360,9 @@ impl Render for Finder {
         let body = div().flex_1().min_h_0().when(!touch, |d| d.p(px(6.))).map(|d| {
             if self.found.is_empty() {
                 let text = parts::small(self.nothing(cx), theme.low, cx);
-                d.child(div().flex().justify_center().px(px(24.)).pt(px(32.)).child(text))
+                // Not a flex row: a text in one does not wrap.
+                let text = text.debug_selector(|| "nothing found".into());
+                d.child(div().px(px(24.)).pt(px(32.)).text_center().child(text))
             } else {
                 d.child(list)
             }

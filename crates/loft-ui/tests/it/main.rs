@@ -830,6 +830,14 @@ fn a_jump_into_a_conversation_that_just_opened_shows_what_came_before(cx: &mut T
 }
 
 #[gpui::test]
+fn the_hint_of_an_empty_search_fits_a_phone(cx: &mut TestAppContext) {
+    let mut sam = Person::new("search-empty", PHONE, cx);
+    let hint = sam.find("nothing found").unwrap();
+    assert!(hint.left() >= px(20.) && hint.right() <= px(PHONE.0 - 20.), "{hint:?}");
+    assert!(hint.size.height >= px(40.), "two lines: {hint:?}");
+}
+
+#[gpui::test]
 fn searches_all_conversations_and_comes_back_to_the_list(cx: &mut TestAppContext) {
     let mut sam = Person::new("home", PHONE, cx);
     sam.tap("Search everything");

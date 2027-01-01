@@ -824,9 +824,13 @@ impl Render for ConversationView {
                 .absolute()
                 .size_full()
                 .flex()
-                .items_center()
+                .flex_col()
                 .justify_center()
-                .child(parts::small(hello, theme.low, cx))
+                .px(px(24.))
+                .text_center()
+                .child(
+                    parts::small(hello, theme.low, cx).w_full().debug_selector(|| "hello".into()),
+                )
         });
 
         div()

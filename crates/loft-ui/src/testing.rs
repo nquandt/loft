@@ -50,6 +50,7 @@ pub const SCENES: &[&str] = &[
     "settings",
     "notes",
     "search",
+    "search-empty",
     "search-here",
     "pinned",
     "found",
@@ -116,6 +117,7 @@ pub fn visit(loft: &mut Loft, scene: &str, window: &mut Window, cx: &mut Context
             loft.open_finder(false, true, window, cx);
             return write(loft, "the", window, cx);
         }
+        "search-empty" => return loft.open_finder(false, true, window, cx),
         "search-here" | "pinned" => {
             if let Some(id) = first_conversation {
                 loft.go(Place::Conversation(id), window, cx);
