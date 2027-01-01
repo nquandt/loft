@@ -27,6 +27,7 @@ use loft_client::{ConversationId, Handle, Route};
 pub use app::Loft;
 pub use assets::Assets;
 pub use files::{Chosen, Files, Held, Saved};
+pub use views::watching::set_call_picture;
 
 pub type TurnOn = Rc<dyn Fn(&mut App)>;
 pub type Share = Rc<dyn Fn(&str)>;
@@ -188,6 +189,9 @@ pub struct Call {
     /// The system took the microphone, such as for a phone call.
     pub paused: bool,
     pub they_are_muted: bool,
+    /// The other person shows a camera or a screen, and [`set_call_picture`] brings it. Never where
+    /// the program draws it over the interface.
+    pub they_show: bool,
     /// `None` where there is nothing to choose.
     pub speaker: Option<bool>,
     /// `None` while no picture can go out, such as without a direct path.
@@ -206,6 +210,19 @@ pub struct CallNumbers {
     /// In percent, of the sound that comes in.
     pub lost: Option<f64>,
     /// Of their voice, in ms, about.
+    pub delay: Option<f64>,
+    pub picture: Option<PictureNumbers>,
+}
+
+/// Of what the other person shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct PictureNumbers {
+    pub size: (u32, u32),
+    /// A second.
+    pub frames: f64,
+    /// In bits a second.
+    pub rate: f64,
+    pub lost: Option<f64>,
     pub delay: Option<f64>,
 }
 

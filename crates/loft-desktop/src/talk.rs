@@ -5,13 +5,18 @@ use std::{
     fs,
     path::{Path, PathBuf},
     rc::Rc,
+    sync::{Arc, Mutex, PoisonError},
+    time::Duration,
 };
 
-use gpui::{AnyWindowHandle, App};
-use loft_call::{Action, Calls, Options, Phase, State};
+use gpui::{AnyWindowHandle, App, AppContext as _, ImageFrame, RenderImage};
+use loft_call::{Action, Calls, Options, Phase, Picture, Shows, State};
 use loft_client::{ConversationId, Handle, Route};
-use loft_ui::{Call, CallAction, CallChoices, CallNumbers, CallPhase, set_call, set_call_choices};
-use tokio::sync::mpsc;
+use loft_ui::{
+    Call, CallAction, CallChoices, CallNumbers, CallPhase, PictureNumbers, set_call,
+    set_call_choices, set_call_picture,
+};
+use tokio::sync::{Notify, mpsc};
 
 use crate::calls;
 
@@ -27,13 +32,20 @@ pub struct Talking {
 pub fn start(handle: &Handle, folder: &Path, cx: &mut App) -> Option<Rc<Talking>> {
     let mut events = handle.take_calls()?;
     let (show, mut shown) = mpsc::unbounded_channel();
+    // One place for one picture. If the window is slow, a newer picture takes the place of the
+    // one that waits, so what one sees is never old.
+    let newest = Arc::new((Mutex::new(None::<Picture>), Notify::new()));
+    let put = newest.clone();
     let calls = calls::start(
         handle,
         Options::default(),
         move |state| {
             show.send(state).ok();
         },
-        |_| {},
+        move |picture| {
+            *put.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(picture);
+            put.1.notify_one();
+        },
     );
     let calls = calls.inspect_err(|error| log::error!("no calls: {error}")).ok()?;
     let numbers = folder.join("call-numbers");
@@ -54,6 +66,22 @@ pub fn start(handle: &Handle, folder: &Path, cx: &mut App) -> Option<Rc<Talking>
     cx.spawn(async move |cx| {
         while let Some(state) = shown.recv().await {
             cx.update(|cx| this.show(state, cx));
+        }
+    })
+    .detach();
+    cx.spawn(async move |cx| {
+        loop {
+            newest.1.notified().await;
+            let picture = newest.0.lock().unwrap_or_else(PoisonError::into_inner).take();
+            let Some(picture) = picture else { continue };
+            let image = cx.background_spawn(async move { image(&picture) }).await;
+            cx.update(|cx| {
+                let wanted =
+                    cx.global::<loft_ui::Host>().call.as_ref().is_some_and(|it| it.they_show);
+                if wanted {
+                    set_call_picture(image, cx);
+                }
+            });
         }
     })
     .detach();
@@ -113,6 +141,9 @@ impl Talking {
         let before = rings(cx.global::<loft_ui::Host>().call.as_ref());
         let call = state.map(shown);
         let now = rings(call.as_ref());
+        if !call.as_ref().is_some_and(|it| it.they_show) {
+            set_call_picture(None, cx);
+        }
         set_call(call, cx);
         if now && !before {
             let window = *self.window.borrow();
@@ -121,6 +152,12 @@ impl Talking {
             }
         }
     }
+}
+
+fn image(picture: &Picture) -> Option<Arc<RenderImage>> {
+    let (width, height) = picture.size();
+    let frame = ImageFrame::from_bgra(width, height, picture.to_bgra(), Duration::ZERO);
+    frame.ok().map(|frame| Arc::new(RenderImage::from_frames([frame])))
 }
 
 fn shown(state: State) -> Call {
@@ -137,6 +174,7 @@ fn shown(state: State) -> Call {
         muted: state.muted,
         paused: state.paused,
         they_are_muted: state.they_are_muted,
+        they_show: state.they_show != Shows::Nothing,
         speaker: None,
         camera: None,
         screen: None,
@@ -145,6 +183,13 @@ fn shown(state: State) -> Call {
             trip: it.trip,
             lost: it.lost,
             delay: it.delay,
+            picture: it.picture.map(|it| PictureNumbers {
+                size: it.size,
+                frames: it.frames,
+                rate: it.rate,
+                lost: it.lost,
+                delay: it.delay,
+            }),
         }),
     }
 }

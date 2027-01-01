@@ -38,6 +38,8 @@ pub const SCENES: &[&str] = &[
     "files",
     "ringing",
     "calling",
+    "watching",
+    "watching-large",
     "new",
     "before",
     "link",
@@ -137,8 +139,15 @@ pub fn visit(loft: &mut Loft, scene: &str, window: &mut Window, cx: &mut Context
             return;
         }
         "talk" | "states" | "files" => first_conversation.map(Place::Conversation),
-        "ringing" | "calling" => {
+        "ringing" | "calling" | "watching" | "watching-large" => {
             let calls = scene == "ringing";
+            let they_show = scene.starts_with("watching");
+            if they_show {
+                crate::set_call_picture(shared_screen(), cx);
+            }
+            if scene == "watching-large" {
+                loft.watching.update(cx, |it, cx| it.resize(true, window, cx));
+            }
             crate::set_call(
                 first_conversation.map(|conversation| Call {
                     conversation,
@@ -147,6 +156,7 @@ pub fn visit(loft: &mut Loft, scene: &str, window: &mut Window, cx: &mut Context
                     muted: false,
                     paused: false,
                     they_are_muted: false,
+                    they_show,
                     speaker: Some(true),
                     camera: (!calls).then_some(true),
                     screen: None,
@@ -155,6 +165,13 @@ pub fn visit(loft: &mut Loft, scene: &str, window: &mut Window, cx: &mut Context
                         trip: Some(38.),
                         lost: Some(0.4),
                         delay: Some(92.),
+                        picture: they_show.then_some(crate::PictureNumbers {
+                            size: (1920, 1080),
+                            frames: 60.,
+                            rate: 7.4e6,
+                            lost: Some(0.),
+                            delay: Some(43.),
+                        }),
                     }),
                 }),
                 cx,
@@ -850,6 +867,27 @@ impl Held for Holds {
         self.saved.borrow_mut().push(self.name.clone());
         Task::ready(Saved::Done)
     }
+}
+
+/// Something like a page of text in a window.
+fn shared_screen() -> Option<Arc<RenderImage>> {
+    let (width, height) = (960, 540);
+    let mut pixels = Vec::with_capacity(width * height * 4);
+    for y in 0..height {
+        for x in 0..width {
+            let line = y > 70 && y % 24 < 9 && x > 60 && x < 300 + (y / 24 * 137) % 560;
+            let light = if y < 40 {
+                210
+            } else if line {
+                90
+            } else {
+                250
+            };
+            pixels.extend([light, light, light, 255]);
+        }
+    }
+    let frame = ImageFrame::from_bgra(width as u32, height as u32, pixels, Duration::ZERO).ok()?;
+    Some(Arc::new(RenderImage::from_frames([frame])))
 }
 
 fn link() -> String {

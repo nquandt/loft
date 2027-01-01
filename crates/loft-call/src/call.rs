@@ -5,6 +5,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Context, Result};
 use libwebrtc::{
+    MediaType,
     ice_candidate::IceCandidate,
     media_stream_track::MediaStreamTrack,
     peer_connection::{
@@ -13,6 +14,7 @@ use libwebrtc::{
     peer_connection_factory::{
         IceServer, PeerConnectionFactory, RtcConfiguration, native::PeerConnectionFactoryExt,
     },
+    rtp_transceiver::RtpTransceiver,
     session_description::{SdpType, SessionDescription},
     stats::{IceCandidatePairState, InboundRtpStats, RtcStats},
     video_source::{VideoResolution, native::NativeVideoSource},
@@ -494,6 +496,20 @@ impl Call {
         let source = NativeVideoSource::new_encoded(VideoResolution { width: 1280, height: 720 });
         let track = factory.create_video_track("picture", source.clone());
         pc.add_track(track.into(), &["loft"]).context("add the pictures")?;
+        // Only a Mac has H.264 and H.265, from the system. Elsewhere libWebRTC still names them, but
+        // `no_ffmpeg` took them out, and the other side's pictures would never show.
+        if !cfg!(target_os = "macos") {
+            let mut codecs = factory.get_rtp_receiver_capabilities(MediaType::Video).codecs;
+            codecs.retain(|it| {
+                !["video/h264", "video/h265"].contains(&&*it.mime_type.to_lowercase())
+            });
+            let is_video = |it: &RtpTransceiver| {
+                matches!(it.sender().track(), Some(MediaStreamTrack::Video(_)))
+            };
+            let line =
+                pc.transceivers().into_iter().find(is_video).context("no line for pictures")?;
+            line.set_codec_preferences(codecs).context("choose the formats")?;
+        }
         now.video = Some(source);
         Ok(())
     }

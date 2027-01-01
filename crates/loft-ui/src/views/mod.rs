@@ -8,3 +8,4 @@ mod invite;
 pub(crate) mod search;
 mod settings;
 pub mod start;
+pub(crate) mod watching;

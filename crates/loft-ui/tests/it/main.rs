@@ -415,6 +415,7 @@ fn calls_and_answers(cx: &mut TestAppContext) {
             muted,
             paused: false,
             they_are_muted: false,
+            they_show: false,
             speaker: Some(true),
             camera: Some(muted),
             screen: Some(!muted),
@@ -465,6 +466,59 @@ fn calls_and_answers(cx: &mut TestAppContext) {
     show(&mut kim, CallPhase::Ended("no answer".into()), false);
     kim.sees_no("Hang up");
     kim.sees("Call");
+}
+
+#[gpui::test]
+fn what_the_other_person_shows_is_a_card_that_grows(cx: &mut TestAppContext) {
+    let mut sam = Person::new("watching", WIDE, cx);
+    let card = sam.find("small video").unwrap();
+    assert!(card.right() > px(WIDE.0 - 20.) && card.size.width < px(400.), "{card:?}");
+
+    // To the other side. It stays at the edge that is nearer.
+    let (from, to) = (card.center(), Point::new(px(300.), px(500.)));
+    sam.cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+    sam.settle();
+    sam.cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+    sam.settle();
+    let held = sam.find("small video").unwrap();
+    assert!((held.center().x - to.x).abs() < px(2.), "under the mouse: {held:?}");
+    sam.cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+    sam.settle();
+    sam.sees_no("large video");
+    let left = sam.find("small video").unwrap();
+    assert!(left.left() < px(20.) && left.size == card.size, "{left:?}");
+
+    // One can write next to it.
+    sam.tap("composer");
+    sam.write("I see it");
+    sam.tap("Send");
+    assert_eq!(
+        sam.client.snapshot().conversations[0].messages.last().unwrap().content,
+        Content::Text("I see it".into())
+    );
+
+    sam.tap("small video");
+    assert_eq!(sam.find("large video").unwrap().size.width, px(WIDE.0));
+    sam.keys("escape");
+    sam.sees_no("large video");
+    assert_eq!(sam.find("small video").unwrap(), left);
+    sam.tap("small video");
+    sam.tap("Make the video small");
+    sam.tap("small video");
+
+    let end = |sam: &mut Person, they_show| {
+        sam.cx.update(|_, cx| {
+            let call = cx.global::<Host>().call.clone();
+            loft_ui::set_call(call.map(|call| loft_ui::Call { they_show, ..call }), cx);
+        });
+        sam.settle();
+    };
+    end(&mut sam, false);
+    sam.sees_no("large video");
+    sam.sees_no("small video");
+    // The next one starts small again.
+    end(&mut sam, true);
+    sam.sees("small video");
 }
 
 #[gpui::test]

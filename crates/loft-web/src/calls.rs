@@ -146,6 +146,8 @@ fn shown(state: &JsValue) -> Option<Call> {
         muted: on("muted"),
         paused: on("micPaused"),
         they_are_muted: !on("peerMic"),
+        // The page draws it.
+        they_show: false,
         // What is on can always be switched off.
         camera: (can || on("camera")).then(|| on("camera")),
         screen: (can && host::flag("canShareScreen") || on("screen")).then(|| on("screen")),

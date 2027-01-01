@@ -27,6 +27,7 @@ use crate::{
         device::Removing,
         search::{Finder, SearchAll, SearchHere},
         start::Start,
+        watching::{Watching, is_watching},
     },
 };
 
@@ -93,6 +94,7 @@ pub struct Loft {
     pub(crate) copied: Option<String>,
     conversations: HashMap<ConversationId, (Entity<ConversationView>, Subscription)>,
     viewer: Option<(Entity<Viewer>, MessageId, Subscription)>,
+    pub(crate) watching: Entity<Watching>,
     pub(crate) finder: Option<(Entity<Finder>, Subscription)>,
     /// It is out of sight, behind a message that was opened from it.
     pub(crate) finder_waits: bool,
@@ -157,6 +159,7 @@ impl Loft {
             copied: None,
             conversations: HashMap::new(),
             viewer: None,
+            watching: Watching::new(cx),
             finder: None,
             finder_waits: false,
             waiting: None,
@@ -792,10 +795,13 @@ impl Render for Loft {
                     .children(offline)
                     .child(screen)
                     .children(call)
-                    .children(crate::views::call::numbers(wide, theme, cx))
+                    .when(!is_watching(cx), |d| {
+                        d.children(crate::views::call::numbers(wide, theme, cx))
+                    })
                     .children(over),
             )
             .children(self.viewer.as_ref().map(|(viewer, ..)| viewer.clone()))
+            .child(self.watching.clone())
     }
 }
 

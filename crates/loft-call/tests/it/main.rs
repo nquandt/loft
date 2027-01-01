@@ -277,3 +277,26 @@ fn neither_ffmpeg_nor_openh264_is_in_the_program() {
         assert_eq!(find(word.as_bytes()), None, "{word}");
     }
 }
+
+#[test]
+fn both_agree_on_a_line_for_pictures_in_formats_that_they_can_show() {
+    let (ann, ben) = pair(false);
+    talk(&ann, &ben);
+    let with_pictures = |side: &Side| {
+        side.said.lock().unwrap().iter().find_map(|it| match it {
+            Say::Signal { signal: CallSignal::Offer(sdp) | CallSignal::Answer(sdp), .. } => {
+                sdp.split_once("m=video ").map(|(_, video)| video.to_lowercase())
+            }
+            _ => None,
+        })
+    };
+    until("both have said it", || with_pictures(&ann).is_some() && with_pictures(&ben).is_some());
+    for video in [with_pictures(&ann).unwrap(), with_pictures(&ben).unwrap()] {
+        assert!(!video.starts_with("0 "), "not refused: {video}");
+        assert!(video.contains("a=sendrecv"), "{video}");
+        assert!(video.contains(" vp8/") && video.contains(" av1/"), "{video}");
+        let system = video.contains(" h264/") || video.contains(" h265/");
+        assert_eq!(system, cfg!(target_os = "macos"), "{video}");
+    }
+    until("the voice goes on", || ann.hears() && ben.hears());
+}

@@ -31,12 +31,20 @@ impl Call {
     /// How good the connection is, the most important first. As `describeNumbers` in `video.js`.
     fn numbers(&self) -> Option<(&'static str, Vec<String>)> {
         let numbers = self.numbers.filter(|_| self.phase == CallPhase::Talking)?;
-        let CallNumbers { trip, lost, delay } = numbers;
+        let CallNumbers { trip, lost, delay, picture } = numbers;
         // More than this and people talk over each other, or miss words.
         let worst = |it: Option<f64>, fair: f64, poor: f64| {
             it.map_or(0, |it| usize::from(it > fair) + usize::from(it > poor))
         };
-        let grade = worst(trip, 200., 400.).max(worst(delay, 250., 500.)).max(worst(lost, 2., 6.));
+        let grade = [
+            worst(trip, 200., 400.),
+            worst(delay, 250., 500.),
+            worst(lost, 2., 6.),
+            worst(picture.and_then(|it| it.delay), 300., 700.),
+            worst(picture.and_then(|it| it.lost), 2., 6.),
+        ]
+        .into_iter()
+        .fold(0, usize::max);
         let word = if numbers == CallNumbers::default() {
             "Measuring"
         } else {
@@ -47,7 +55,28 @@ impl Call {
             delay.map(|it| format!("Sound delay  about {it:.0} ms")),
             lost.map(|it| format!("Sound lost  {it:.1} %")),
         ];
-        Some((word, lines.into_iter().flatten().collect()))
+        let picture = picture.into_iter().flat_map(|it| {
+            let (width, height) = it.size;
+            let rate = it.rate / 1e6;
+            [
+                Some(format!(
+                    "Their picture  {width} × {height} · {:.0} fps · {rate:.1} Mbit/s",
+                    it.frames
+                )),
+                it.delay.map(|it| format!("  Delay  about {it:.0} ms")),
+                it.lost.map(|it| format!("  Lost  {it:.1} %")),
+            ]
+        });
+        Some((word, lines.into_iter().chain(picture).flatten().collect()))
+    }
+
+    /// The same in one line, for the small card.
+    pub(crate) fn short_numbers(&self, theme: Theme) -> Option<(Hsla, String)> {
+        let (word, _) = self.numbers()?;
+        let numbers = self.numbers?;
+        let trip = numbers.trip.map(|it| format!(" · {it:.0} ms")).unwrap_or_default();
+        let frames = numbers.picture.map(|it| format!(" · {:.0} fps", it.frames));
+        Some((color(word, theme), format!("{word}{trip}{}", frames.unwrap_or_default())))
     }
 
     pub(crate) fn status(&self) -> SharedString {
@@ -195,12 +224,7 @@ impl Loft {
 /// Under the header, over the messages. It takes no taps.
 pub(crate) fn numbers(wide: bool, theme: Theme, cx: &App) -> Option<Div> {
     let (word, lines) = cx.global::<Host>().call.as_ref()?.numbers()?;
-    let color = match word {
-        "Good" => theme.live,
-        "Fair" => rgb(0xB7791F).into(),
-        "Poor" => red(),
-        _ => theme.mid,
-    };
+    let color = color(word, theme);
     Some(
         div()
             .debug_selector(|| "call numbers".into())
@@ -219,6 +243,15 @@ pub(crate) fn numbers(wide: bool, theme: Theme, cx: &App) -> Option<Div> {
             .child(div().font_weight(FontWeight::SEMIBOLD).text_color(color).child(word))
             .children(lines),
     )
+}
+
+fn color(word: &str, theme: Theme) -> Hsla {
+    match word {
+        "Good" => theme.live,
+        "Fair" => rgb(0xB7791F).into(),
+        "Poor" => red(),
+        _ => theme.mid,
+    }
 }
 
 fn red() -> Hsla {
