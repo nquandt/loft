@@ -101,20 +101,33 @@ async fn a_restarted_peer_is_dialed_again_through_the_relay() {
     assert_alive(&mut a, &mut b).await;
 }
 
+/// Before that, whoever dials it waits for seconds.
+async fn at_relay(net: &Net) {
+    within(10, "a relay", async {
+        while net.address().relays.is_empty() {
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn wake_ends_a_long_wait() {
     let (_server, relays) = relay().await;
     // It refuses everyone, so the first attempt fails fast.
     let limits = Limits { connections: 0, ..Limits::default() };
     let (full, _full_events) = start(2, relays.clone(), limits).await;
+    at_relay(&full).await;
     let long = Duration::from_secs(600);
     let limits = Limits { retry: (long, long), ..Limits::default() };
     let (a, mut events) = start(1, relays.clone(), limits).await;
+    at_relay(&a).await;
     a.keep_connected([Address::from(connection_key(2).public())]);
-    sleep(Duration::from_secs(4)).await;
+    sleep(Duration::from_secs(1)).await;
     full.close().await;
-    let (_b, _events_b) = start(2, relays, Limits::default()).await;
-    assert!(timeout(Duration::from_secs(3), events.next()).await.is_err());
+    let (b, _events_b) = start(2, relays, Limits::default()).await;
+    at_relay(&b).await;
+    assert!(timeout(Duration::from_secs(1), events.next()).await.is_err());
     a.wake();
     let begin = Instant::now();
     connected(&mut events).await;
